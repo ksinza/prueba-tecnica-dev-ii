@@ -19,7 +19,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 
-ENV ASPNETCORE_URLS=http://+:8080
+# Las imágenes de ASP.NET 8 ya escuchan en el puerto 8080 (ASPNETCORE_HTTP_PORTS=8080), sin tocar nada.
 EXPOSE 8080
 
 # La imagen trae el usuario "app" (sin privilegios); el proceso no corre como root.
