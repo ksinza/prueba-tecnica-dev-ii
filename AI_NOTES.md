@@ -27,6 +27,7 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 
 ## 2. Dónde ayudó la IA
 
+- Bloque 5: seguridad JWT (login, PBKDF2, usuario semilla, política por defecto, Swagger con Authorize) y 17 pruebas unitarias nuevas.
 - Bloque 3: servicios, repositorios, DTOs, mapeo explícito, controllers, manejo de errores y 23 pruebas unitarias.
 - Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
 - Bloque 1: esqueleto de la solución (sln, 4 capas + pruebas, referencias, limpieza de la plantilla) y README inicial.
@@ -43,7 +44,9 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 - Bloque 2: `dotnet build` falló con `MSB4062` (tarea de la extensión C# Dev Kit de VS Code que apunta a System.Runtime 10) porque el entorno de la sesión traía definidas `CustomAfterMicrosoftCommonTargets` y `CustomAfterMicrosoftCommonCrossTargetingTargets`. Se resolvió quitando esas dos variables solo en los comandos de la sesión; el repo no cambia. Al construir fuera de esa sesión no aplica.
 - Bloque 3: al comprobar con `curl` que `POST /Category` devuelve `Location`, se creó por error una categoría `TEMP` en la base de desarrollo; se eliminó con `DELETE` en `mysql` antes de seguir. Quedó solo SERVIDORES y CLOUD.
 - Bloque 3: los mensajes de validación automáticos de DataAnnotations salen en inglés ("The Name field is required."), mientras que los de las reglas propias salen en español. Se deja así (no hay requisito de idioma y localizarlos añadiría configuración); queda anotado como inconsistencia conocida.
-- Bloque 3: `POST /Category` debe devolver `Location`, pero el enunciado no pide `GET /Category/{id}`; el `Location` apunta a `/Category/{id}`, que hoy no existe como endpoint. Se decidió no agregar un endpoint extra solo para eso.
+- Bloque 3: `POST /Category` devolvía `Location` apuntando a `/Category/{id}`, una ruta que no existe (el enunciado no pide `GET /Category/{id}`). La IA lo dejó señalado como duda y el autor decidió quitar el `Location`; desde el bloque 5 responde 201 solo con el cuerpo.
+- Bloque 5: `dotnet add package Microsoft.AspNetCore.Authentication.JwtBearer --version "8.0.*"` dejó la versión flotante `8.0.*` en el `.csproj`; se fijó a 8.0.34 para que la compilación sea reproducible. El paquete arrastra `System.IdentityModel.Tokens.Jwt` 7.7.3; Infrastructure usa esa misma versión.
+- Bloque 5: la primera compilación falló porque `IConfigurationSection.Get<T>()` pertenece a `Microsoft.Extensions.Configuration.Binder`, que Infrastructure no referencia. En lugar de agregar un paquete solo para leer cuatro valores, `JwtOptions.FromConfiguration` los lee directamente de `IConfiguration`.
 - (Se irá completando con correcciones reales de los siguientes bloques.)
 
 ## 4. Qué se verificó corriendo
@@ -107,3 +110,20 @@ Contra la API (`dotnet run`, puerto 5099) y MySQL del compose, con `curl`:
 - Error 500: con el contenedor MySQL detenido, `GET /Products` → 500 `ProblemDetails` con "Ocurrió un error inesperado."; la respuesta no contiene "exception" ni "at ..."; el detalle sí queda en el log del servidor. Tras reiniciar MySQL, `GET /Products` → 200.
 - `dotnet test`: 23 pruebas, 0 fallos. `dotnet build`: 0 advertencias. `dotnet format --verify-no-changes`: exit 0. Búsqueda en `src/Api`: ningún `using PruebaTecnica.Domain` en controllers, handler ni Program.
 - No verificado todavía: la rama de `ConflictException` por carrera (dos inserciones simultáneas con el mismo nombre, que captura el error 1062 de MySQL en el repositorio) no tiene prueba automática; llegará con la prueba de integración del bloque 7.
+
+### Bloque 5 — seguridad con JWT
+
+Contra la API y el MySQL del compose, con `Jwt__ExpiryMinutes=1` y las variables del `.env`:
+
+- Arranque: log "Usuario semilla 'admin' creado."; en la tabla `Users` una fila con el hash `600000.<sal>.<hash>` (76 caracteres). Segundo arranque: no se duplica (1 fila) y no se vuelve a crear. Sin `Seed__*`: `warn: DatabaseInitializer ... no se crea el usuario semilla`.
+- `POST /Auth/login` correcto → 200 `{token, expiresAt}`. Token decodificado: header `{"alg":"HS256","typ":"JWT"}`; payload `sub:"1"`, `unique_name:"admin"`, `nbf`, `exp`, `iss:"PruebaTecnica.Api"`, `aud:"PruebaTecnica.Client"`; `exp - nbf = 60` segundos, y `expiresAt` coincide con `exp`.
+- `GET /Products` sin token → 401 (`WWW-Authenticate: Bearer`); con token → 200 con los datos; con el payload manipulado (`unique_name` cambiado a `root`, misma firma) → 401 `invalid_token`; con basura (`abc.def.ghi`) → 401.
+- `GET /Products/1`, `POST /Category`, `POST /Product/single` y `DELETE /Products/1` sin token → 401 los cuatro.
+- Token vencido: 3 segundos después de `expiresAt`, `GET /Products` → 401 "The token expired at '12/09/2026 18:51:13'" (con `ClockSkew` en cero); un login nuevo vuelve a dar 200.
+- Login con contraseña incorrecta y con usuario inexistente → 401 con cuerpos idénticos: `{"title":"No autenticado","status":401,"detail":"Usuario o contraseña incorrectos."}`. Sin contraseña → 400.
+- Arranque sin `Jwt__Key` → "Falta la clave JWT. Defina la variable de entorno Jwt__Key (mínimo 32 caracteres)."; con 10 caracteres → "La clave JWT es demasiado corta (10 caracteres)...". En ambos casos la API no arranca.
+- Swagger UI responde 200 (no pasa por la política por defecto) y `swagger.json` declara el esquema `Bearer` (http, bearer, JWT). La contraseña semilla no aparece en ninguno de los logs de las ejecuciones.
+- `POST /Category` con token → 201 con el cuerpo y sin cabecera `Location` (verificado con `curl -i`; la categoría de prueba se borró de la base).
+- Observación: en `swagger.json` el requisito de seguridad es global, no por operación; el login también muestra el candado aunque es público. No afecta al funcionamiento.
+- `dotnet test`: 40 pruebas, 0 fallos (hash con sal distinta, verificación correcta/incorrecta/formato inválido, token con claims `sub` y `unique_name`, HS256, emisor, audiencia, expiración, firma válida solo con la misma clave, login correcto y los dos fallos con el mismo mensaje). `dotnet build`: 0 advertencias.
+- No verificado todavía: el flujo completo contra la pipeline real de `JwtBearer` en una prueba automática (llega con la integración de Testcontainers del bloque 7); la diferencia de tiempos del login para usuarios inexistentes (limitación documentada, no medida).

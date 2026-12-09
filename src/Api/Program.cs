@@ -1,29 +1,77 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models;
 using PruebaTecnica.Api.ErrorHandling;
 using PruebaTecnica.Application.Interfaces;
 using PruebaTecnica.Application.Services;
 using PruebaTecnica.Infrastructure;
 using PruebaTecnica.Infrastructure.Persistence;
+using PruebaTecnica.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+
+// Autenticación: la pipeline nativa de JwtBearer valida firma, emisor, audiencia y vencimiento.
+var jwt = JwtOptions.FromConfiguration(builder.Configuration);
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwt.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwt.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = jwt.CreateSigningKey(),
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+            ValidateLifetime = true,
+            // Por defecto .NET tolera 5 minutos de desfase de reloj, y un token vencido seguiría
+            // sirviendo ese tiempo. Con un solo servidor que emite y valida no hace falta tolerancia.
+            ClockSkew = TimeSpan.Zero
+        };
+    });
+
+// Todo endpoint exige usuario autenticado salvo los marcados con [AllowAnonymous] (solo el login).
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+});
+
 builder.Services.AddControllers();
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+{
+    // Botón "Authorize" en Swagger UI: se pega el token del login y se envía como Bearer.
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        Description = "Token obtenido en POST /Auth/login (sin la palabra Bearer)."
+    });
+    options.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" } },
+            Array.Empty<string>()
+        }
+    });
+});
 
 var app = builder.Build();
 
-// Migraciones automáticas al arrancar (crea la base y las tablas si no existen).
+// Migraciones automáticas y usuario semilla al arrancar.
 await DatabaseInitializer.InitializeAsync(app.Services);
 
-// Configure the HTTP request pipeline.
 app.UseExceptionHandler();
 if (app.Environment.IsDevelopment())
 {
@@ -33,7 +81,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
-app.UseAuthorization();
+app.UseAuthentication(); // primero identifica al usuario a partir del token...
+app.UseAuthorization();  // ...y luego aplica las políticas
 
 app.MapControllers();
 

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using PruebaTecnica.Application.Interfaces;
 using PruebaTecnica.Infrastructure.Persistence;
 using PruebaTecnica.Infrastructure.Persistence.Repositories;
+using PruebaTecnica.Infrastructure.Security;
 
 namespace PruebaTecnica.Infrastructure;
 
@@ -22,6 +23,14 @@ public static class DependencyInjection
 
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
+
+        services.AddScoped<IUserRepository, UserRepository>();
+
+        // Seguridad: JwtOptions se valida aquí, así la API no arranca con una clave ausente o corta.
+        services.AddSingleton(JwtOptions.FromConfiguration(configuration));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IPasswordHasher, Pbkdf2PasswordHasher>();
+        services.AddSingleton<ITokenService, TokenService>();
 
         return services;
     }

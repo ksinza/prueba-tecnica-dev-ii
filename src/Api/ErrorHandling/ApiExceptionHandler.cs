@@ -15,6 +15,7 @@ public class ApiExceptionHandler(IProblemDetailsService problemDetails, ILogger<
         {
             NotFoundException => (StatusCodes.Status404NotFound, "Recurso no encontrado"),
             ConflictException => (StatusCodes.Status409Conflict, "Conflicto"),
+            UnauthorizedException => (StatusCodes.Status401Unauthorized, "No autenticado"),
             ValidationException => (StatusCodes.Status400BadRequest, "Solicitud inválida"),
             _ => (StatusCodes.Status500InternalServerError, "Error interno del servidor")
         };

@@ -15,7 +15,7 @@ public class CategoryController(ICategoryService categories) : ControllerBase
     public async Task<IActionResult> Create(CreateCategoryRequest request)
     {
         var created = await categories.CreateAsync(request);
-        // No hay GET /Category/{id} (el enunciado no lo pide); el Location indica el recurso creado.
-        return Created($"/Category/{created.Id}", created);
+        // 201 con el cuerpo; sin Location porque no hay GET /Category/{id} (el enunciado no lo pide).
+        return StatusCode(StatusCodes.Status201Created, created);
     }
 }

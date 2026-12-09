@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Application\PruebaTecnica.Application.csproj" />
     <ProjectReference Include="..\..\src\Api\PruebaTecnica.Api.csproj" />
+    <ProjectReference Include="..\..\src\Infrastructure\PruebaTecnica.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
