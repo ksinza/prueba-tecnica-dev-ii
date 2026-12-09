@@ -65,15 +65,87 @@ dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project
 
 ## Endpoints
 
+Hasta el bloque 5 los endpoints no exigen token; el JWT y `[Authorize]` llegan en ese bloque.
+Los ejemplos suponen la API en `http://localhost:5099` (`dotnet run --project src/Api --urls http://localhost:5099`).
+
 | Método y ruta | Qué hace | Bloque |
 |---|---|---|
-| `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD") | 3 |
+| `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD"). 201 con `Location`; nombre duplicado: 409 | 3 |
 | `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (100000 por defecto), genera productos aleatorios y los inserta | 4 |
-| `POST /Product/single` | Crea un producto (lo usa el formulario del frontend) | 3 |
-| `GET /Products` | Listado con paginación, filtros y búsqueda por nombre | 3 |
-| `GET /Products/{id}` | Detalle con la foto de la categoría en base64 | 3 |
-| `PUT /Products/{id}`, `DELETE /Products/{id}` | Actualizar y borrar | 3 |
+| `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 | 3 |
+| `GET /Products` | Listado paginado con filtros y búsqueda por nombre | 3 |
+| `GET /Products/{id}` | Detalle con la categoría y su foto en base64. No existe: 404 | 3 |
+| `PUT /Products/{id}` | Actualiza. 204; no existe: 404; categoría inexistente: 400 | 3 |
+| `DELETE /Products/{id}` | Borra. 204; no existe: 404 | 3 |
 | Login | Emite el JWT; el resto de endpoints exige token | 5 |
+
+### Flujo de arranque: crear las categorías y un producto
+
+Las categorías no vienen sembradas: se crean por la API.
+
+```bash
+curl -X POST http://localhost:5099/Category -H 'Content-Type: application/json' \
+  -d '{"name":"SERVIDORES","description":"Equipos físicos"}'
+
+curl -X POST http://localhost:5099/Category -H 'Content-Type: application/json' \
+  -d '{"name":"CLOUD","description":"Servicios en la nube"}'
+
+curl -X POST http://localhost:5099/Product/single -H 'Content-Type: application/json' \
+  -d '{"name":"Servidor Dell R750","categoryId":1,"unitPrice":4500.50,"unitsInStock":10}'
+```
+
+`pictureBase64` es opcional en la categoría; si se envía, el detalle del producto la devuelve en `category.pictureBase64`.
+
+### Listado: `GET /Products`
+
+| Parámetro | Por defecto | Notas |
+|---|---|---|
+| `page` | 1 | Mínimo 1 |
+| `pageSize` | 20 | Entre 1 y 100 |
+| `search` | | El nombre contiene el texto (sin distinguir mayúsculas) |
+| `categoryId` | | |
+| `minPrice`, `maxPrice` | | `minPrice` mayor que `maxPrice`: 400 |
+| `discontinued` | | `true` o `false`; sin valor, trae ambos |
+
+El orden es fijo, por `ProductId`: así la paginación es determinista (sin un orden estable, `Skip/Take` puede repetir u omitir filas entre páginas).
+
+```bash
+curl 'http://localhost:5099/Products?search=servidor&categoryId=1&discontinued=false&minPrice=3000&page=1&pageSize=10'
+```
+
+```json
+{ "items": [ { "id": 1, "name": "Servidor Dell R750", "categoryId": 1, "categoryName": "SERVIDORES", "unitPrice": 4500.50, "...": "..." } ],
+  "page": 1, "pageSize": 10, "totalCount": 2, "totalPages": 1 }
+```
+
+**Sobre la búsqueda por nombre:** EF genera `ProductName LIKE '%texto%'`. Con el comodín al inicio MySQL
+no puede usar el índice de `ProductName`: recorre la tabla. Con 100.000 filas es aceptable; a mayor
+escala se usaría un índice `FULLTEXT` con `MATCH ... AGAINST` (o un motor de búsqueda).
+El índice sí ayuda al filtro por `categoryId` y a la búsqueda por prefijo.
+
+### Errores
+
+Todos los errores salen como `ProblemDetails` (`application/problem+json`):
+
+| Caso | Código |
+|---|---|
+| Datos inválidos (campo obligatorio, longitud, rango, categoría inexistente, base64 inválido) | 400 |
+| Producto no encontrado | 404 |
+| Categoría con nombre repetido | 409 |
+| Error inesperado | 500, con mensaje genérico; el detalle va solo al log del servidor |
+
+```json
+{ "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title": "Recurso no encontrado", "status": 404, "detail": "No existe el producto 999." }
+```
+
+### Pruebas unitarias
+
+```bash
+dotnet test PruebaTecnica.sln
+```
+
+xUnit + Moq sobre los servicios de Application (casos felices y errores: duplicado, categoría inexistente,
+no encontrado, paginación y filtros). La prueba de integración con Testcontainers llega en el bloque 7.
 
 ## Decisiones arquitectónicas
 
@@ -94,6 +166,12 @@ Se actualiza en cada bloque.
 | Índices en `Products(CategoryId)` y `Products(ProductName)`; únicos en `CategoryName` y `Username` | Sin índices | Cubren el filtro por categoría y la búsqueda por nombre; los únicos garantizan integridad en la base. |
 | `dotnet-ef` como herramienta local con versión fijada (8.0.34) | Herramienta global | La global del equipo es la 10; la local queda versionada con el repo. |
 | Puerto 3307 en el host | 3306 | Evita choque con un MySQL local. |
+| Servicios con las reglas en Application; repositorios (interfaz en Application, EF en Infrastructure) que llaman a `SaveChanges` | Controllers hablando con el `DbContext` | Las reglas (duplicado, categoría existente) se prueban con Moq sin base de datos; los controllers quedan delgados y sin tipos de Domain. |
+| Excepciones de aplicación (`NotFound`, `Conflict`, `Validation`) traducidas a 404/409/400 por un `IExceptionHandler` | `try/catch` en cada controller; códigos de estado devueltos por los servicios | Un único punto de traducción, mismas respuestas `ProblemDetails` siempre y un 500 genérico sin stack trace. |
+| Validación de forma con DataAnnotations en los DTOs de entrada; reglas de negocio en el servicio | Librería de validación (FluentValidation) | Sin dependencias nuevas; `[ApiController]` ya responde 400 automáticamente. |
+| Listado con `AsNoTracking` y proyección directa al DTO (`Select`), orden fijo por `ProductId` | Cargar entidades y mapear en memoria; orden configurable | Solo se leen las columnas necesarias; la paginación es determinista. |
+| `Contains` para la búsqueda por nombre | `FULLTEXT` | Suficiente para el volumen del ejercicio; la nota está en la sección del listado. |
+| La unicidad del nombre de categoría se comprueba en el servicio y además la garantiza el índice único; si dos peticiones chocan, el repositorio convierte el error de MySQL en 409 | Solo comprobar antes de insertar | La comprobación previa no es atómica. |
 | Application define `ICacheService` e `ITokenService`; Infrastructure las implementa | Usar `IMemoryCache` / JWT directo en servicios | Application no depende de tecnología concreta; se puede cambiar la caché sin tocar la lógica. |
 
 ### Carga masiva y `local_infile`

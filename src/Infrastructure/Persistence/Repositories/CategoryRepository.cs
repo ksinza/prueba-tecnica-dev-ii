@@ -1,0 +1,33 @@
+using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
+using PruebaTecnica.Application.Exceptions;
+using PruebaTecnica.Application.Interfaces;
+using PruebaTecnica.Domain.Entities;
+
+namespace PruebaTecnica.Infrastructure.Persistence.Repositories;
+
+public class CategoryRepository(AppDbContext db) : ICategoryRepository
+{
+    public Task<bool> ExistsAsync(int categoryId) =>
+        db.Categories.AnyAsync(c => c.CategoryId == categoryId);
+
+    public Task<bool> ExistsByNameAsync(string name) =>
+        db.Categories.AnyAsync(c => c.CategoryName == name);
+
+    public async Task<Category> AddAsync(Category category)
+    {
+        db.Categories.Add(category);
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyEntry })
+        {
+            // Dos peticiones simultáneas con el mismo nombre: la comprobación previa no basta,
+            // el índice único es quien decide. Se traduce al mismo error de negocio.
+            throw new ConflictException($"Ya existe una categoría llamada '{category.CategoryName}'.");
+        }
+
+        return category;
+    }
+}

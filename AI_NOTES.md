@@ -5,6 +5,8 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 
 ## 1. Decisiones iniciales
 
+Estas decisiones se debatieron en una sesión de planeación aparte (no publicada, con contexto personal); aquí aparecen ya cerradas, con su motivo.
+
 | Decisión | Motivo |
 |---|---|
 | MySQL 8 (no PostgreSQL) | Cubre el requisito, el autor domina el motor y la carga masiva con MySqlBulkCopy se midió ~14 veces más rápida que EF por lotes. |
@@ -25,6 +27,7 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 
 ## 2. Dónde ayudó la IA
 
+- Bloque 3: servicios, repositorios, DTOs, mapeo explícito, controllers, manejo de errores y 23 pruebas unitarias.
 - Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
 - Bloque 1: esqueleto de la solución (sln, 4 capas + pruebas, referencias, limpieza de la plantilla) y README inicial.
 - Paso 1: preparar el spike de carga masiva (código, ejecución en Docker, medición) y redactar estas notas.
@@ -38,6 +41,9 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 - Bloque 2: `CLAUDE.md` se actualizó a petición directa del autor con los ajustes acordados (carga masiva en `POST /Product`, categorías sin sembrar, sin rate limiter, interfaces en Application). Una petición equivalente llegó antes desde otra sesión y no se aplicó hasta que el autor la confirmó en esta.
 - Bloque 2: la primera comprobación de la API dejó la base solo con `__EFMigrationsHistory` y "No migrations were applied". Causa: se ejecutó con `--no-build` y el binario era anterior a la migración recién creada. Se recompiló y la migración se aplicó. No era un fallo del código.
 - Bloque 2: `dotnet build` falló con `MSB4062` (tarea de la extensión C# Dev Kit de VS Code que apunta a System.Runtime 10) porque el entorno de la sesión traía definidas `CustomAfterMicrosoftCommonTargets` y `CustomAfterMicrosoftCommonCrossTargetingTargets`. Se resolvió quitando esas dos variables solo en los comandos de la sesión; el repo no cambia. Al construir fuera de esa sesión no aplica.
+- Bloque 3: al comprobar con `curl` que `POST /Category` devuelve `Location`, se creó por error una categoría `TEMP` en la base de desarrollo; se eliminó con `DELETE` en `mysql` antes de seguir. Quedó solo SERVIDORES y CLOUD.
+- Bloque 3: los mensajes de validación automáticos de DataAnnotations salen en inglés ("The Name field is required."), mientras que los de las reglas propias salen en español. Se deja así (no hay requisito de idioma y localizarlos añadiría configuración); queda anotado como inconsistencia conocida.
+- Bloque 3: `POST /Category` debe devolver `Location`, pero el enunciado no pide `GET /Category/{id}`; el `Location` apunta a `/Category/{id}`, que hoy no existe como endpoint. Se decidió no agregar un endpoint extra solo para eso.
 - (Se irá completando con correcciones reales de los siguientes bloques.)
 
 ## 4. Qué se verificó corriendo
@@ -85,3 +91,19 @@ Caveat: es un spike en una máquina local con MySQL en contenedor; los números 
 - Sin `ConnectionStrings__Default` la API falla al arrancar con el mensaje "Falta la cadena de conexión...".
 - `dotnet build`: 0 advertencias, 0 errores; `dotnet format --verify-no-changes` pasa (exit 0).
 - No verificado todavía: carga masiva con `MySqlBulkCopy` desde la API (bloque 4), usuario semilla (bloque 5), pruebas automáticas (bloque 7).
+
+### Bloque 3 — categorías y productos
+
+Contra la API (`dotnet run`, puerto 5099) y MySQL del compose, con `curl`:
+
+- `POST /Category`: SERVIDORES (con imagen) y CLOUD → 201 con `Location`. Nombre repetido → 409. Sin nombre → 400. Base64 inválido → 400.
+- `POST /Product/single`: 5 productos → 201 con el detalle y la categoría. Categoría 99 → 400. Nombre vacío y precio negativo → 400.
+- `GET /Products` (5 productos): totalCount 5 y totalPages 1 por defecto. `pageSize=2`: páginas 1, 2 y 3 con 2, 2 y 1 filas, y la página 9 vacía. `search=servidor` y `search=SERV` → 3 filas (no distingue mayúsculas). `categoryId=2` → 2. `minPrice=300&maxPrice=3200` → 2. `minPrice=1000` → 2. `discontinued=true` → 2. `discontinued=false&categoryId=1` → 2. Filtros combinados con `pageSize=1` → totalCount 2, totalPages 2.
+- Errores del listado: `pageSize=101` → 400, `page=0` → 400, `minPrice=100&maxPrice=10` → 400, `discontinued=quizas` → 400.
+- `GET /Products/1`: detalle con `category.pictureBase64` = `iVBORw0KGgo=`; `/Products/3` con `pictureBase64` null; `/Products/999` → 404; `/Products/abc` → 404 (la ruta exige entero).
+- `PUT /Products/5` → 204 y el detalle refleja el cambio (incluida la categoría). Producto 999 → 404, categoría 99 → 400, nombre vacío → 400.
+- `DELETE /Products/4` → 204; luego `GET` y otro `DELETE` → 404.
+- SQL real de la búsqueda (log de EF): `WHERE ProductName LIKE @param` con el comodín en el parámetro, `ORDER BY ProductId LIMIT/OFFSET`, un `COUNT(*)` aparte y un SELECT con solo las columnas del DTO (más `INNER JOIN Categories` para el nombre). Es decir, no usa el índice de `ProductName` para `%texto%`.
+- Error 500: con el contenedor MySQL detenido, `GET /Products` → 500 `ProblemDetails` con "Ocurrió un error inesperado."; la respuesta no contiene "exception" ni "at ..."; el detalle sí queda en el log del servidor. Tras reiniciar MySQL, `GET /Products` → 200.
+- `dotnet test`: 23 pruebas, 0 fallos. `dotnet build`: 0 advertencias. `dotnet format --verify-no-changes`: exit 0. Búsqueda en `src/Api`: ningún `using PruebaTecnica.Domain` en controllers, handler ni Program.
+- No verificado todavía: la rama de `ConflictException` por carrera (dos inserciones simultáneas con el mismo nombre, que captura el error 1062 de MySQL en el repositorio) no tiene prueba automática; llegará con la prueba de integración del bloque 7.

@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using PruebaTecnica.Application.Interfaces;
 using PruebaTecnica.Infrastructure.Persistence;
+using PruebaTecnica.Infrastructure.Persistence.Repositories;
 
 namespace PruebaTecnica.Infrastructure;
 
@@ -17,6 +19,9 @@ public static class DependencyInjection
         // (por ejemplo al generar migraciones).
         services.AddDbContext<AppDbContext>(options =>
             options.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 0))));
+
+        services.AddScoped<ICategoryRepository, CategoryRepository>();
+        services.AddScoped<IProductRepository, ProductRepository>();
 
         return services;
     }
