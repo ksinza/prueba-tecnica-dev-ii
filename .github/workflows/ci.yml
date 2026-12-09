@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Instala exactamente el SDK fijado en global.json (8.0.401).
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore PruebaTecnica.sln
+
+      - name: Format (sin cambios pendientes)
+        run: dotnet format PruebaTecnica.sln --verify-no-changes --no-restore
+
+      - name: Build (las advertencias fallan el build)
+        run: dotnet build PruebaTecnica.sln -c Release --no-restore -p:TreatWarningsAsErrors=true
+
+      - name: Test
+        run: dotnet test PruebaTecnica.sln -c Release --no-build
+
+      - name: Docker build de la API
+        run: docker build -t pruebatecnica-api .

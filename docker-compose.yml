@@ -10,7 +10,7 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     ports:
-      # 3307 en el host para no chocar con un MySQL local en 3306.
+      # 3307 en el host para no chocar con un MySQL local en 3306 (la API usa 3306 por la red interna).
       - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
@@ -20,6 +20,23 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
+
+  api:
+    build: .
+    container_name: pruebatecnica-api
+    depends_on:
+      mysql:
+        condition: service_healthy # la API migra la base al arrancar: MySQL debe estar listo
+    ports:
+      - "8080:8080"
+    environment:
+      # Configuración de DEMOSTRACIÓN, no de producción: Development habilita Swagger.
+      ASPNETCORE_ENVIRONMENT: Development
+      # Dentro de la red de compose el servidor se llama "mysql" y usa el puerto 3306.
+      ConnectionStrings__Default: "Server=mysql;Port=3306;Database=${MYSQL_DATABASE};User=${MYSQL_USER};Password=${MYSQL_PASSWORD};AllowLoadLocalInfile=true"
+      Jwt__Key: ${Jwt__Key:?Defina Jwt__Key en .env}
+      Seed__Username: ${Seed__Username:?Defina Seed__Username en .env}
+      Seed__Password: ${Seed__Password:?Defina Seed__Password en .env}
 
 volumes:
   mysql_data:

@@ -1,5 +1,7 @@
 # prueba-tecnica-dev-ii
 
+[![CI](https://github.com/ksinza/prueba-tecnica-dev-ii/actions/workflows/ci.yml/badge.svg)](https://github.com/ksinza/prueba-tecnica-dev-ii/actions/workflows/ci.yml)
+
 Prueba técnica Desarrollador II — API REST (.NET 8 + MySQL 8) y SPA (React).
 Modelo tipo Northwind reducido a dos tablas: `Categories` y `Products`.
 
@@ -26,31 +28,65 @@ así Application no conoce EF, MySQL ni la caché concreta. Los controllers solo
 
 ## Cómo clonar, construir y ejecutar
 
-Requisitos: SDK de .NET 8.0.401 (lo fija `global.json`), Docker (MySQL 8).
+### Ruta principal: Docker Compose (API + MySQL)
+
+Requisito: Docker. No hace falta tener .NET instalado.
 
 ```bash
 git clone https://github.com/ksinza/prueba-tecnica-dev-ii.git
 cd prueba-tecnica-dev-ii
 
-# 1. Variables de la base (copiar y, si se quiere, cambiar las contraseñas)
+# 1. Variables (contraseñas, clave JWT, usuario semilla). Los valores de ejemplo son de desarrollo.
 cp .env.example .env
 
-# 2. MySQL 8 en Docker (puerto 3307 del host, volumen persistente, local_infile activo)
-docker compose up -d
-docker compose ps          # esperar a que el servicio mysql figure como "healthy"
+# 2. Construir la imagen de la API y levantar todo. La API espera a que MySQL esté "healthy",
+#    aplica las migraciones y crea el usuario semilla al arrancar.
+docker compose up --build -d
+docker compose ps
 
-# 3. Cargar en el shell las variables de la API (cadena de conexión, clave JWT, usuario semilla)
+# 3. Login: guarda el token en una variable
 set -a; source .env; set +a
+TOKEN=$(curl -s -X POST http://localhost:8080/Auth/login -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$Seed__Username\",\"password\":\"$Seed__Password\"}" \
+  | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
 
-# 4. Construir y ejecutar (al arrancar aplica las migraciones y crea las tablas)
-dotnet build PruebaTecnica.sln
-dotnet run --project src/Api
+# 4. Crear las dos categorías (no vienen sembradas)
+curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"SERVIDORES","description":"Equipos físicos"}'
+curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"CLOUD","description":"Servicios en la nube"}'
 ```
 
-Swagger queda en la URL que imprime `dotnet run` + `/swagger` (en Development:
-`export ASPNETCORE_ENVIRONMENT=Development`). Si falta `ConnectionStrings__Default`, la API no arranca y lo dice.
+Después, abrir **http://localhost:8080/swagger**, pulsar **Authorize**, pegar el token (`echo $TOKEN`) y probar los endpoints.
+Para apagar: `docker compose down` (conserva los datos) o `docker compose down -v` (los borra).
 
-El puerto del host es 3307 (y no 3306) para no chocar con un MySQL local que ya use el 3306.
+> **Configuración de demostración, no de producción.** El compose fija `ASPNETCORE_ENVIRONMENT=Development`
+> para que Swagger esté disponible, y las contraseñas y la clave JWT salen del `.env.example`. En un despliegue
+> real se usaría el entorno `Production`, secretos del proveedor y HTTPS.
+
+Puertos del host: API en **8080**; MySQL en **3307** (y no 3306, para no chocar con un MySQL local;
+entre contenedores la API usa `mysql:3306`).
+
+### Alternativa: ejecutar la API con `dotnet run`
+
+Requisitos: SDK de .NET 8.0.401 (lo fija `global.json`) y Docker solo para MySQL.
+
+```bash
+cp .env.example .env
+docker compose up -d mysql          # solo la base (puerto 3307, local_infile activo)
+set -a; source .env; set +a         # ConnectionStrings__Default, Jwt__Key, Seed__*
+export ASPNETCORE_ENVIRONMENT=Development   # para tener Swagger
+dotnet build PruebaTecnica.sln
+dotnet run --project src/Api        # imprime la URL; Swagger en /swagger
+```
+
+Si falta `ConnectionStrings__Default` o `Jwt__Key`, la API no arranca y lo dice.
+
+### Integración continua
+
+`.github/workflows/ci.yml` se ejecuta en cada push y pull request sobre `main`: instala el SDK fijado en
+`global.json`, restaura, verifica `dotnet format --verify-no-changes`, compila tratando las advertencias como
+errores, corre las pruebas y construye la imagen Docker de la API. No usa secretos.
 
 ### Migraciones (herramienta `dotnet-ef` local)
 
@@ -73,13 +109,13 @@ dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project
 `.env.example` trae valores de desarrollo obviamente falsos; los reales no se versionan (`.env` está en `.gitignore`).
 `Jwt:Issuer` y `Jwt:Audience` están en `appsettings.json`.
 
-🚧 `docker-compose` con api y frontend (bloque de DevOps).
+🚧 Servicio de frontend en el compose (bloque del frontend).
 
 ## Endpoints
 
 Todos los endpoints exigen un JWT (cabecera `Authorization: Bearer <token>`) salvo `POST /Auth/login`.
 Sin token, con token inválido o vencido: 401. Todavía no hay roles, así que el 403 no aplica.
-Los ejemplos suponen la API en `http://localhost:5099` (`dotnet run --project src/Api --urls http://localhost:5099`).
+Los ejemplos de abajo usan `http://localhost:5099` (API con `dotnet run --urls http://localhost:5099`); con Docker Compose el puerto es 8080.
 
 | Método y ruta | Qué hace | Bloque |
 |---|---|---|
@@ -204,6 +240,11 @@ Se actualiza en cada bloque.
 | Usuario semilla creado al arrancar desde `Seed__Username` / `Seed__Password`, nunca en la migración | Usuario fijo en el código o en la migración | Las credenciales no quedan en el repositorio. Si ya existe no se toca; si faltan las variables no se crea y se avisa en el log. |
 | Política por defecto (`FallbackPolicy`: usuario autenticado) y `[AllowAnonymous]` solo en el login | `[Authorize]` en cada controller | Un endpoint nuevo queda protegido sin que nadie tenga que acordarse. |
 | `ITokenService` e `IPasswordHasher` en Application, implementadas en Infrastructure | Usar JWT y PBKDF2 directamente en el servicio | Application no depende de librerías de criptografía ni de JWT; el servicio de login se prueba con Moq. |
+| Dockerfile multi-etapa: etapa `build` (SDK) restaura y publica; etapa `runtime` (aspnet) solo ejecuta lo publicado | Una sola imagen con el SDK | La imagen final no lleva compilador ni código fuente: es más pequeña y expone menos superficie. Los `.csproj` se copian antes que el código para que la capa de `restore` se cachee mientras no cambien las dependencias. |
+| La API corre con el usuario no root `app` que trae la imagen (`USER $APP_UID`) y puerto 8080 | Correr como root | Si alguien explota la aplicación, no tiene privilegios dentro del contenedor; además un puerto superior a 1024 no exige privilegios. |
+| `depends_on` con `condition: service_healthy` | Solo `depends_on`, o reintentos en el código | La API migra la base al arrancar: sin MySQL listo fallaría y se reiniciaría. `service_started` no basta, porque MySQL tarda en aceptar conexiones. |
+| El compose define `ASPNETCORE_ENVIRONMENT=Development` | `Production` | Solo para que Swagger esté disponible al probar; está documentado como configuración de demostración. |
+| CI en GitHub Actions: restore, format, build sin advertencias, test y docker build | Solo build y test | Cada push se valida solo; el formato y las advertencias fallan el CI en vez de acumularse. |
 | Application define `ICacheService` e `ITokenService`; Infrastructure las implementa | Usar `IMemoryCache` / JWT directo en servicios | Application no depende de tecnología concreta; se puede cambiar la caché sin tocar la lógica. |
 
 ### Carga masiva y `local_infile`
