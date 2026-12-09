@@ -6,6 +6,9 @@ namespace PruebaTecnica.Api.ErrorHandling;
 
 // Traduce las excepciones de aplicación a respuestas ProblemDetails. Cualquier otra excepción es un 500
 // genérico: el detalle (y el stack trace) va al log, nunca a la respuesta.
+// Ojo: el middleware de .NET 8 también registra como error CADA excepción que pasa por él, aunque
+// un IExceptionHandler la resuelva (un 404 o un 400 saldrían como "fail" con stack trace). Por eso
+// su categoría de log está en None en appsettings.json y solo este handler registra los 500.
 public class ApiExceptionHandler(IProblemDetailsService problemDetails, ILogger<ApiExceptionHandler> logger)
     : IExceptionHandler
 {

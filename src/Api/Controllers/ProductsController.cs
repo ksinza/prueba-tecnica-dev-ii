@@ -6,7 +6,7 @@ namespace PruebaTecnica.Api.Controllers;
 
 [ApiController]
 [Route("Products")]
-public class ProductsController(IProductService products) : ControllerBase
+public class ProductsController(IProductService products, IProductBulkLoadService bulkLoad) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<PagedResult<ProductListItem>>> Search([FromQuery] ProductQuery query) =>
@@ -17,7 +17,18 @@ public class ProductsController(IProductService products) : ControllerBase
     public async Task<ActionResult<ProductDetail>> GetById(int id) =>
         await products.GetByIdAsync(id);
 
-    // Ruta absoluta: el enunciado fija POST /Product para la carga masiva (bloque 4),
+    // Carga masiva: genera productos aleatorios y los inserta todos juntos. El cuerpo es opcional
+    // ({} o sin cuerpo = 100.000). 201 con el resumen; sin Location porque no crea un recurso consultable.
+    [HttpPost("/Product")]
+    [ProducesResponseType(typeof(BulkLoadResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> BulkLoad(BulkLoadRequest? request, CancellationToken cancellationToken)
+    {
+        var result = await bulkLoad.LoadAsync(request?.Count ?? BulkLoadLimits.DefaultCount, cancellationToken);
+        return StatusCode(StatusCodes.Status201Created, result);
+    }
+
+    // Ruta absoluta: el enunciado fija POST /Product para la carga masiva,
     // así que el alta de un solo producto vive en /Product/single.
     [HttpPost("/Product/single")]
     [ProducesResponseType(typeof(ProductDetail), StatusCodes.Status201Created)]

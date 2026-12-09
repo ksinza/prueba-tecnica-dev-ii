@@ -14,6 +14,17 @@ public class CategoryRepository(AppDbContext db) : ICategoryRepository
     public Task<bool> ExistsByNameAsync(string name) =>
         db.Categories.AnyAsync(c => c.CategoryName == name);
 
+    public async Task<IReadOnlyDictionary<string, int>> GetIdsByNamesAsync(IEnumerable<string> names)
+    {
+        var wanted = names.ToList();
+        var found = await db.Categories
+            .Where(c => wanted.Contains(c.CategoryName))
+            .Select(c => new { c.CategoryName, c.CategoryId })
+            .ToListAsync();
+
+        return found.ToDictionary(c => c.CategoryName, c => c.CategoryId, StringComparer.OrdinalIgnoreCase);
+    }
+
     public async Task<Category> AddAsync(Category category)
     {
         db.Categories.Add(category);

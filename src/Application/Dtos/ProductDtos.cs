@@ -115,3 +115,22 @@ public class PagedResult<T>
     public int TotalCount { get; set; }
     public int TotalPages { get; set; }
 }
+
+// Cuerpo de POST /Product (carga masiva). El rango de Count lo valida el servicio.
+public class BulkLoadRequest
+{
+    public int Count { get; set; } = BulkLoadLimits.DefaultCount;
+}
+
+public class BulkLoadResponse
+{
+    public int Inserted { get; set; }
+    public long ElapsedMilliseconds { get; set; }
+}
+
+public static class BulkLoadLimits
+{
+    public const int DefaultCount = 100_000;
+    public const int MinCount = 1;
+    public const int MaxCount = 1_000_000;
+}

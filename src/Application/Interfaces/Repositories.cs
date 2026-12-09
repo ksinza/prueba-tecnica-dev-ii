@@ -9,6 +9,16 @@ public interface ICategoryRepository
     Task<bool> ExistsAsync(int categoryId);
     Task<bool> ExistsByNameAsync(string name);
     Task<Category> AddAsync(Category category);
+
+    // Nombre de categoría -> id, solo para los nombres que existen (sin distinguir mayúsculas).
+    Task<IReadOnlyDictionary<string, int>> GetIdsByNamesAsync(IEnumerable<string> names);
+}
+
+// Inserta muchos productos de una vez, todo o nada. Recibe una secuencia (no una lista) para que
+// el llamador pueda generarlos sobre la marcha y la memoria quede acotada.
+public interface IProductBulkWriter
+{
+    Task<int> WriteAsync(IEnumerable<Product> products, CancellationToken cancellationToken = default);
 }
 
 public interface IProductRepository

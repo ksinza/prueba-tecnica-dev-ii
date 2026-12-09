@@ -15,3 +15,8 @@ public interface IProductService
     Task UpdateAsync(int id, UpdateProductRequest request);
     Task DeleteAsync(int id);
 }
+
+public interface IProductBulkLoadService
+{
+    Task<BulkLoadResponse> LoadAsync(int count, CancellationToken cancellationToken = default);
+}

@@ -120,7 +120,7 @@ Los ejemplos de abajo usan `http://localhost:5099` (API con `dotnet run --urls h
 | Método y ruta | Qué hace | Bloque |
 |---|---|---|
 | `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD"). 201 con el cuerpo (sin `Location`: no hay `GET /Category/{id}`); nombre duplicado: 409 | 3 |
-| `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (100000 por defecto), genera productos aleatorios y los inserta | 4 |
+| `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (opcional; 100000 por defecto; de 1 a 1000000), genera productos aleatorios y los inserta. 201 con `{ inserted, elapsedMilliseconds }`; faltan categorías o `count` fuera de rango: 400 | 4 |
 | `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 | 3 |
 | `GET /Products` | Listado paginado con filtros y búsqueda por nombre | 3 |
 | `GET /Products/{id}` | Detalle con la categoría y su foto en base64. No existe: 404 | 3 |
@@ -182,6 +182,29 @@ no puede usar el índice de `ProductName`: recorre la tabla. Con 100.000 filas e
 escala se usaría un índice `FULLTEXT` con `MATCH ... AGAINST` (o un motor de búsqueda).
 El índice sí ayuda al filtro por `categoryId` y a la búsqueda por prefijo.
 
+### Carga masiva: `POST /Product`
+
+Genera productos aleatorios y los inserta de una vez con `MySqlBulkCopy`. Requiere que existan las categorías
+`SERVIDORES` y `CLOUD` (se buscan por nombre); si falta alguna responde 400 diciendo cuál y que se crea con `POST /Category`.
+
+```bash
+# 100.000 productos (el cuerpo es opcional: sin cuerpo o con {} también carga 100.000)
+curl -X POST http://localhost:8080/Product -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"count":100000}'
+# {"inserted":100000,"elapsedMilliseconds":707}
+```
+
+- `count` va de 1 a 1.000.000; fuera de ese rango: 400. Sin token: 401.
+- Cada producto va al azar a una de las dos categorías. Nombres según la categoría (`Servidor Dell R750`,
+  `Plan Cloud Premium 8 vCPU`), `UnitPrice` de 10,00 a 10000,00, `UnitsInStock` 0-500, `UnitsOnOrder` 0-100,
+  `ReorderLevel` 0-50, ~10 % descontinuados y `QuantityPerUnit` "1 unidad".
+- La respuesta es 201 sin `Location`: no crea un recurso que se consulte por una sola URL.
+- Los productos se generan sobre la marcha (secuencia perezosa) y se escriben en lotes de 50.000 filas, **todos dentro de una
+  transacción**: si un lote falla, no queda una carga a medias.
+- Los ids autoincrementales quedan con huecos (por ejemplo, 200.000 filas con `max(ProductId)` = 246.605): es normal en las
+  cargas masivas de InnoDB, que reserva rangos de ids por adelantado. No afecta a nada.
+- Se ejecuta dentro de la petición, sin cola ni segundo plano: con 100.000 filas dura menos de un segundo.
+
 ### Errores
 
 Todos los errores salen como `ProblemDetails` (`application/problem+json`):
@@ -205,7 +228,8 @@ dotnet test PruebaTecnica.sln
 ```
 
 xUnit + Moq sobre los servicios de Application (casos felices y errores: duplicado, categoría inexistente,
-no encontrado, paginación y filtros). La prueba de integración con Testcontainers llega en el bloque 7.
+no encontrado, paginación y filtros, login y hash, y la generación de la carga masiva: cantidad exacta, solo las dos
+categorías, valores dentro de rango, categoría faltante y validación de `count`). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
 
 ## Decisiones arquitectónicas
 
@@ -216,7 +240,11 @@ Se actualiza en cada bloque.
 | MySQL 8 | PostgreSQL | Cubre el requisito, el autor domina el motor y la carga masiva con MySqlBulkCopy se midió ~14 veces más rápida que EF por lotes. |
 | EF Core 8 + Pomelo 8.0.3 | Pomelo 9.x | 8.0.3 es la versión alineada con EF Core 8 / .NET 8. |
 | `POST /Product` es la carga masiva y `POST /Product/single` crea uno | `POST /Product/generate` | El enunciado define `POST /Product` como la carga masiva; el alta individual necesita otra ruta. |
-| Carga masiva con `MySqlBulkCopy` detrás de `IProductBulkWriter` | Inserts por lotes con EF | Medido con 100.000 filas: ~0,6 s contra ~8 s. Requiere `local_infile` (ver más abajo). |
+| Carga masiva con `MySqlBulkCopy` detrás de `IProductBulkWriter` (interfaz en Application, implementación en Infrastructure) | Inserts por lotes con EF | Medido con 100.000 filas: ~0,6 s contra ~8 s (spike). Requiere `local_infile` (ver más abajo). La alternativa con EF no está implementada: solo documentada. |
+| Lotes de 50.000 filas dentro de **una** transacción | Un solo `DataTable` con todo; una transacción por lote | Un lote acota lo que se materializa a la vez; una sola transacción garantiza todo o nada. |
+| El servicio de generación arma los productos (sin EF) y entrega una secuencia perezosa al writer | Generar una lista completa en memoria | Con 1.000.000 de filas no se construye una lista de un millón de entidades; además el servicio se prueba sin base de datos. |
+| Sin cola ni procesamiento en segundo plano | `Channel<T>` + `BackgroundService` | A 100.000 filas dura menos de 1 s; una cola añadiría complejidad (estado del trabajo, reintentos) sin necesidad. Se menciona como idea de escalado. |
+| El middleware de excepciones de .NET 8 no registra los errores controlados (categoría de log en `None`); los 500 los registra el handler propio | Dejar el log por defecto | Por defecto el middleware escribe un `fail` con stack trace por CADA excepción, incluso un 400 o un 404 ya resueltos por el handler: ruido que tapa los errores reales. |
 | Categorías "SERVIDORES" y "CLOUD" no se siembran; se crean con `POST /Category` | Seed en migraciones | El flujo de uso las crea por API. `POST /Product` responde 400 si no existen. |
 | Capas Domain / Application / Infrastructure / Api, DTOs y mapeo explícito | AutoMapper, entidades expuestas | Menos magia que explicar; las entidades nunca salen de la API. |
 | Esquema por Fluent API, una clase `IEntityTypeConfiguration` por entidad | Atributos (`[MaxLength]`, etc.) en las entidades | Domain queda sin referencias a EF; todo el detalle de la base vive en Infrastructure. |
@@ -249,20 +277,76 @@ Se actualiza en cada bloque.
 
 ### Carga masiva y `local_infile`
 
-`MySqlBulkCopy` usa `LOAD DATA LOCAL INFILE`, que MySQL 8 trae desactivado. Debe activarse en el
-servidor (`--local-infile=1`, ya incluido en el `docker-compose` y en Testcontainers cuando existan) y en
-la conexión (`AllowLoadLocalInfile=true`). Sin eso falla con
-`Loading local data is disabled; this must be enabled on both the client and server sides`.
-Si un despliegue no permite `local_infile`, la alternativa es inserts por lotes con EF Core
-(~8 s para 100.000 filas en el spike). Detalle y números en `AI_NOTES.md`; código del spike en
-`docs/spike-bulk-insert/`.
+`MySqlBulkCopy` envía las filas con `LOAD DATA LOCAL INFILE`: el **cliente** (la API) manda los datos al servidor en un
+flujo, en lugar de insertarlos fila a fila con `INSERT`. Por eso es tan rápido, y por eso hay que habilitar `local_infile`.
+
+- **Por qué viene apagado en MySQL 8:** con `LOCAL`, el servidor pide al cliente que le envíe datos de un archivo local.
+  Un servidor malicioso (o una conexión interceptada) podría pedir archivos que el cliente nunca quiso enviar; es una
+  vía conocida de lectura de archivos del cliente. Por seguridad el valor por defecto es `OFF`.
+- **Cómo se habilita:** en el servidor con `--local-infile=1` (ya está en el `docker-compose` y estará en Testcontainers) y
+  **también** en el cliente con `AllowLoadLocalInfile=true` en la cadena de conexión. Sin cualquiera de los dos falla con
+  `Loading local data is disabled; this must be enabled on both the client and server sides`.
+- **Implicación de seguridad:** solo debe usarse en una conexión hacia un servidor de confianza, como aquí (la API habla con
+  su propio MySQL dentro de la red de compose). No conviene dejarlo activado en cadenas de conexión que apunten a servidores
+  que no controlamos.
+
+**Alternativa si el servidor no permite `local_infile`:** inserts por lotes con EF Core (`AddRange` + `SaveChanges` cada
+1.000 o 5.000 filas, con un contexto nuevo por lote). En el spike (100.000 filas, MySQL 8 en Docker) tardó ~8 s frente a
+~0,6 s de `MySqlBulkCopy`. No está implementada en la API; solo documentada. Código y números del spike en
+`docs/spike-bulk-insert/` y en `AI_NOTES.md`.
+
+### Rendimiento (referencia)
+
+Medido en un Mac con Apple M2 Pro (10 núcleos, 16 GB), Docker Desktop (8 GB, 10 CPU), API y MySQL 8.0 en contenedores,
+peticiones con `curl` desde el mismo equipo. Son números de referencia de esta máquina, no una garantía. Tiempos de
+tres peticiones seguidas (la primera suele ser la más lenta).
+
+**Carga masiva (`POST /Product`)**
+
+| Filas | Tiempo medido por la API | Tiempo total de `curl` |
+|---|---|---|
+| 100.000 | 639 a 783 ms (cuatro cargas) | ~0,64 a 0,76 s |
+| 1.000.000 (máximo permitido) | 5,8 a 6,5 s | ~5,8 s |
+
+La memoria del contenedor de la API pasó de ~68 MiB en reposo a ~155 MiB con 100.000 filas y a ~626 MiB con 1.000.000.
+Crece con la cantidad (el recolector de basura no libera de inmediato teniendo memoria disponible); no se perfiló más.
+
+**Lectura con 100.000 filas** (`pageSize` 20 salvo que se indique)
+
+| Petición | Tiempos (s) |
+|---|---|
+| `GET /Products` (página 1) | 0,072 / 0,012 / 0,009 |
+| `GET /Products?page=4000` (offset 79.980) | 0,027 / 0,024 / 0,023 |
+| `GET /Products?page=5000` (última página) | 0,027 / 0,026 / 0,033 |
+| `GET /Products?search=Dell` | 0,032 / 0,019 / 0,019 |
+| `GET /Products?categoryId=1` | 0,012 / 0,008 / 0,007 |
+| `GET /Products?categoryId=1&search=Dell` | 0,038 / 0,024 / 0,025 |
+| `GET /Products?categoryId=2&page=1000&pageSize=50` | 0,028 / 0,027 / 0,027 |
+| `GET /Products?search=zzzz` (sin resultados) | 0,046 / 0,044 / 0,044 |
+| `GET /Products/50000` (detalle) | 0,015 / 0,003 / 0,002 |
+
+Con 200.000 filas: página 1 ~0,014 s, `page=9000` ~0,045 s, `search=Dell` ~0,034 s, `categoryId=1` ~0,010 s y detalle ~0,002 s.
+
+**Qué índice usa cada consulta (`EXPLAIN`, 100.000 filas)**
+
+| Consulta | Resultado |
+|---|---|
+| `WHERE CategoryId = 1 ORDER BY ProductId LIMIT 20` | `type: ref`, usa `IX_Products_CategoryId`. Con solo 2 categorías el índice casi no filtra (estima 49.828 filas de 100.000): sirve más con muchas categorías. |
+| `COUNT(*)` con `CategoryId = 1` | `ref` sobre `IX_Products_CategoryId`, `Using index` (cubre la consulta sin leer la tabla). |
+| `WHERE ProductName LIKE '%Dell%' ORDER BY ProductId LIMIT 20` | `type: index`, **sin** `possible_keys`: recorre la clave primaria en orden y se detiene al juntar 20 coincidencias. No usa el índice de nombre. |
+| `COUNT(*)` con `LIKE '%Dell%'` | Recorre **entero** `IX_Products_ProductName` (99.657 filas, `Using index`): es un escaneo del índice, no una búsqueda. |
+| `COUNT(*)` con `LIKE 'Servidor Dell%'` (por prefijo) | `type: range` sobre `IX_Products_ProductName`: aquí sí lo aprovecha. |
+| `WHERE ProductId = 50000` | `type: const`, clave primaria, 1 fila. |
+
+La búsqueda `%texto%` no puede seguir el índice porque el comodín va al inicio; con el volumen del ejercicio es rápida,
+y a mayor escala se pasaría a `FULLTEXT`.
 
 ## Escalado horizontal en la nube
 
 - **API sin estado:** la autenticación es JWT, no hay sesión en servidor; se pueden poner N réplicas detrás de un balanceador.
 - **Caché:** `IMemoryCache` es por instancia; a escala se reemplaza por una caché distribuida (por ejemplo Redis) implementando `ICacheService` de otra forma. Es solo una idea: no se implementa aquí ni va en el compose.
 - **Base de datos:** réplicas de lectura para `GET /Products`; escritura en la instancia principal.
-- **Carga masiva:** a gran escala se encolaría el trabajo y un worker lo procesaría fuera del request (idea, no implementada).
+- **Carga masiva por cola (idea, no implementada):** hoy `POST /Product` inserta dentro de la petición, lo que funciona hasta el millón de filas (~6 s). A mayor escala, o con muchas cargas simultáneas, la petición respondería `202 Accepted` con un id de trabajo, un mensaje iría a una cola (RabbitMQ, SQS, Azure Service Bus) y un worker distinto la procesaría y dejaría consultar su estado. Así la API no se bloquea ni compite por la base con el tráfico normal.
 
 ## Mejoras futuras
 

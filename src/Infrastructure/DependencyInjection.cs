@@ -25,6 +25,7 @@ public static class DependencyInjection
         services.AddScoped<IProductRepository, ProductRepository>();
 
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IProductBulkWriter>(_ => new MySqlProductBulkWriter(connectionString));
 
         // Seguridad: JwtOptions se valida aquí, así la API no arranca con una clave ausente o corta.
         services.AddSingleton(JwtOptions.FromConfiguration(configuration));
