@@ -141,3 +141,10 @@ Contra la API y el MySQL del compose, con `Jwt__ExpiryMinutes=1` y las variables
 - Los pasos del CI se ejecutaron antes en local con el mismo comando: `dotnet format --verify-no-changes` (exit 0), `dotnet build -c Release -p:TreatWarningsAsErrors=true` (0 errores) y `dotnet test` (40 pruebas, 0 fallos).
 - Avisos que siguen en el log y no se corrigen: dos `warn` de DataProtection ("Storing keys in a directory ... may not be persisted outside of the container"); la API no usa Data Protection para nada (los JWT no dependen de él), así que no afecta.
 - Los datos de la base de desarrollo del proyecto (volumen anterior) no se tocaron; el clon usó su propio volumen, que se eliminó con `docker compose down -v`.
+
+### Bloque 4A — resultado real del CI en GitHub Actions
+
+- Push `793fc60..43794aa` a `main`. Ejecución 48381292105 del workflow `CI`: **success** en 1 min 23 s. Pasos en verde: restore, format, build con advertencias como error, test, docker build de la API.
+- No hubo ningún fallo del CI en esta ejecución, por lo que no hay corrección que registrar: los mismos pasos ya se habían corrido en local antes de empujar (ver arriba).
+- Anotación del runner, sin afectar al resultado: "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-dotnet@v4". Queda como aviso a revisar (subir esas acciones a una versión que ya use Node 24) cuando haya una versión estable; no se cambió porque el pipeline funciona y no se verificó cuál es la versión adecuada.
+- Las acciones se referencian por etiqueta mayor (`@v4`), no por SHA; el SDK de .NET sí queda exacto por `global.json` (8.0.401).
