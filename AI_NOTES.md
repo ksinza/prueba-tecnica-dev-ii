@@ -170,3 +170,4 @@ Base de desarrollo recreada con `docker compose down -v` y `docker compose up --
 8. La base de desarrollo quedó vacía de productos (`TRUNCATE`; las dos categorías se conservan) tras llegar a 2.400.000 filas en las pruebas.
 - Verificación local previa al push: `dotnet build -p:TreatWarningsAsErrors=true` sin advertencias, `dotnet test` con 58 pruebas sin fallos y `dotnet format --verify-no-changes` en 0.
 - No verificado todavía: el rollback de la transacción cuando un lote falla a mitad de camino (no hay forma de provocarlo desde la API; lo cubrirá la prueba de integración del bloque 7). Tampoco se probó la carga con `local_infile` apagado en el servidor desde la API (el spike ya mostró el mensaje de error de MySqlConnector).
+- CI del bloque 4: push `0ea8c7d..33c0802`; ejecución 48384738348 del workflow `CI` en GitHub Actions: **success** en 1 min 12 s (restore, format, build con advertencias como error, test y docker build en verde). Sin fallos que corregir.
