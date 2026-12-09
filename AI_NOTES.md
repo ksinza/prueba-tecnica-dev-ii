@@ -27,6 +27,7 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 
 ## 2. Dónde ayudó la IA
 
+- Bloque 4A: Dockerfile multi-etapa, servicio `api` en el compose y workflow de CI.
 - Bloque 5: seguridad JWT (login, PBKDF2, usuario semilla, política por defecto, Swagger con Authorize) y 17 pruebas unitarias nuevas.
 - Bloque 3: servicios, repositorios, DTOs, mapeo explícito, controllers, manejo de errores y 23 pruebas unitarias.
 - Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
@@ -47,6 +48,8 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 - Bloque 3: `POST /Category` devolvía `Location` apuntando a `/Category/{id}`, una ruta que no existe (el enunciado no pide `GET /Category/{id}`). La IA lo dejó señalado como duda y el autor decidió quitar el `Location`; desde el bloque 5 responde 201 solo con el cuerpo.
 - Bloque 5: `dotnet add package Microsoft.AspNetCore.Authentication.JwtBearer --version "8.0.*"` dejó la versión flotante `8.0.*` en el `.csproj`; se fijó a 8.0.34 para que la compilación sea reproducible. El paquete arrastra `System.IdentityModel.Tokens.Jwt` 7.7.3; Infrastructure usa esa misma versión.
 - Bloque 5: la primera compilación falló porque `IConfigurationSection.Get<T>()` pertenece a `Microsoft.Extensions.Configuration.Binder`, que Infrastructure no referencia. En lugar de agregar un paquete solo para leer cuatro valores, `JwtOptions.FromConfiguration` los lee directamente de `IConfiguration`.
+- Bloque 4A: la primera versión del Dockerfile fijaba `ASPNETCORE_URLS=http://+:8080`. Al arrancar el contenedor, el log mostró `warn ... Overriding HTTP_PORTS '8080' and HTTPS_PORTS ''. Binding to values defined by URLS instead`: las imágenes de ASP.NET 8 ya traen `ASPNETCORE_HTTP_PORTS=8080`, así que la línea sobraba. Se quitó y se confirmó con `printenv` en la imagen (HTTP_PORTS=8080, URLS sin definir).
+- Bloque 4A: se intentó `.dockerignore` con `.github/` y `*.md`; se quitaron porque no estaban en lo pedido ni hacían falta (el Dockerfile solo copia `src/`).
 - (Se irá completando con correcciones reales de los siguientes bloques.)
 
 ## 4. Qué se verificó corriendo
@@ -127,3 +130,14 @@ Contra la API y el MySQL del compose, con `Jwt__ExpiryMinutes=1` y las variables
 - Observación: en `swagger.json` el requisito de seguridad es global, no por operación; el login también muestra el candado aunque es público. No afecta al funcionamiento.
 - `dotnet test`: 40 pruebas, 0 fallos (hash con sal distinta, verificación correcta/incorrecta/formato inválido, token con claims `sub` y `unique_name`, HS256, emisor, audiencia, expiración, firma válida solo con la misma clave, login correcto y los dos fallos con el mismo mensaje). `dotnet build`: 0 advertencias.
 - No verificado todavía: el flujo completo contra la pipeline real de `JwtBearer` en una prueba automática (llega con la integración de Testcontainers del bloque 7); la diferencia de tiempos del login para usuarios inexistentes (limitación documentada, no medida).
+
+### Bloque 4A — Docker y CI (verificación local)
+
+- `docker compose down` en el proyecto y clon limpio del repositorio local en una carpeta temporal fuera del proyecto (con `git clone`, solo lo versionado); `cp .env.example .env`; `docker compose up --build -d` terminó con exit 0. El puerto 8080 del host estaba libre.
+- Estado: `pruebatecnica-mysql` healthy (3307→3306) y `pruebatecnica-api` arriba (8080→8080). El log de la API muestra `Applying migration '20261209180318_InitialCreate'`, `Usuario semilla 'admin' creado.`, `Now listening on: http://[::]:8080`, `Hosting environment: Development`.
+- Dentro del contenedor, `id` devuelve `uid=1654(app)`: la API no corre como root.
+- `GET /Products` sin token → 401; `POST /Auth/login` → 200; `GET /Products` con token → 200 (lista vacía); `POST /Category` de SERVIDORES y CLOUD → 201 los dos; `GET /swagger/index.html` → 200. Tablas `Categories`, `Products`, `Users` y `__EFMigrationsHistory`; `local_infile` = ON.
+- Imagen final de la API: 367 MB. Se repitió todo el recorrido con el Dockerfile corregido (sin `ASPNETCORE_URLS`): migración, semilla, login 200, `GET /Products` 200 con token y 401 sin él.
+- Los pasos del CI se ejecutaron antes en local con el mismo comando: `dotnet format --verify-no-changes` (exit 0), `dotnet build -c Release -p:TreatWarningsAsErrors=true` (0 errores) y `dotnet test` (40 pruebas, 0 fallos).
+- Avisos que siguen en el log y no se corrigen: dos `warn` de DataProtection ("Storing keys in a directory ... may not be persisted outside of the container"); la API no usa Data Protection para nada (los JWT no dependen de él), así que no afecta.
+- Los datos de la base de desarrollo del proyecto (volumen anterior) no se tocaron; el clon usó su propio volumen, que se eliminó con `docker compose down -v`.
