@@ -7,7 +7,7 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 
 | Decisión | Motivo |
 |---|---|
-| MySQL 8 (no PostgreSQL) | Decidido por el autor por dominio propio de la tecnología. |
+| MySQL 8 (no PostgreSQL) | Cubre el requisito, el autor domina el motor y la carga masiva con MySqlBulkCopy se midió ~14 veces más rápida que EF por lotes. |
 | EF Core 8 + Pomelo 8.0.3 | Pomelo 8.0.3 es la versión alineada con EF Core 8 / .NET 8 (arrastra MySqlConnector 2.3.5). Pomelo 9.x apunta a EF Core 9; se descartó para no mezclar versiones con el SDK 8.0.401 fijado. |
 | React JS sin TypeScript, sin librerías de formularios/estado | Lo pide el alcance; menos superficie que explicar en la sustentación. |
 | El PDF del enunciado no se sube | Es confidencial; el README lo resume con palabras propias. |
@@ -18,8 +18,14 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 | Sin rate limiter en el login ni cola con `Channel` | No están en el enunciado; el limiter queda como mejora futura en el README. Regla: todo extra debe justificarse con una frase o se quita. |
 | `ICacheService` e `ITokenService` definidas en Application, implementadas en Infrastructure | Application no referencia EF, MySQL ni caché concreta. |
 
+| Esquema con Fluent API (una clase por entidad), migración inicial y `Database.Migrate` al arrancar | Domain sin referencias a EF; quien clone el repo solo levanta MySQL y ejecuta la API. |
+| Usuario semilla fuera de la migración (se crea al arrancar, bloque 5) | Evitar credenciales (aunque sea el hash) dentro de una migración versionada. |
+| MySQL en compose con puerto 3307 en el host, `--local-infile=1`, healthcheck y volumen | El 3306 del equipo ya está ocupado por otro MySQL. Credenciales por `.env` (no versionado) con `.env.example` versionado. |
+| `dotnet-ef` 8.0.34 como herramienta local | La global del equipo es la 10. |
+
 ## 2. Dónde ayudó la IA
 
+- Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
 - Bloque 1: esqueleto de la solución (sln, 4 capas + pruebas, referencias, limpieza de la plantilla) y README inicial.
 - Paso 1: preparar el spike de carga masiva (código, ejecución en Docker, medición) y redactar estas notas.
 - Verificar la compatibilidad Pomelo/EF Core antes de elegir versión (ver §3: la primera versión que `dotnet add package` instaló era Pomelo 9.0.0).
@@ -29,6 +35,9 @@ La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos
 - `dotnet add package Pomelo.EntityFrameworkCore.MySql` sin versión instaló la 9.0.0 (EF Core 9) en un proyecto net8.0. Se corrigió fijando 8.0.3 y quitando la referencia directa a MySqlConnector 3.0.0, que no es la que usa Pomelo 8.
 - Bloque 1: la plantilla `webapi` genera `WeatherForecast` (controller y modelo); se borraron por no ser parte del enunciado. Se borró también el `.http` de ejemplo y el `UnitTest1.cs` vacío de xunit. Se conservó Swagger (viene en la plantilla).
 - Alcance: el plan inicial incluía rate limiter en login y una cola con `Channel` como extra; se retiraron por no estar en el enunciado.
+- Bloque 2: `CLAUDE.md` se actualizó a petición directa del autor con los ajustes acordados (carga masiva en `POST /Product`, categorías sin sembrar, sin rate limiter, interfaces en Application). Una petición equivalente llegó antes desde otra sesión y no se aplicó hasta que el autor la confirmó en esta.
+- Bloque 2: la primera comprobación de la API dejó la base solo con `__EFMigrationsHistory` y "No migrations were applied". Causa: se ejecutó con `--no-build` y el binario era anterior a la migración recién creada. Se recompiló y la migración se aplicó. No era un fallo del código.
+- Bloque 2: `dotnet build` falló con `MSB4062` (tarea de la extensión C# Dev Kit de VS Code que apunta a System.Runtime 10) porque el entorno de la sesión traía definidas `CustomAfterMicrosoftCommonTargets` y `CustomAfterMicrosoftCommonCrossTargetingTargets`. Se resolvió quitando esas dos variables solo en los comandos de la sesión; el repo no cambia. Al construir fuera de esa sesión no aplica.
 - (Se irá completando con correcciones reales de los siguientes bloques.)
 
 ## 4. Qué se verificó corriendo
@@ -65,3 +74,14 @@ Caveat: es un spike en una máquina local con MySQL en contenedor; los números 
 - `dotnet run --project src/Api` en Development: `GET /swagger/index.html` responde 200.
 - `dotnet format --verify-no-changes` sobre la solución: sin cambios pendientes.
 - Referencias entre proyectos revisadas en los `.csproj`: Domain sin dependencias; Application → Domain; Infrastructure → Application; Api → Application + Infrastructure; Tests → Application + Api. Application no tiene paquetes NuGet.
+
+### Bloque 2 — Domain y EF (MySQL en compose)
+
+- `docker compose up -d`: el contenedor `pruebatecnica-mysql` pasó a `healthy`; `show variables like 'local_infile'` devuelve `ON`.
+- `dotnet tool restore` instala `dotnet-ef` 8.0.34 desde `.config/dotnet-tools.json`.
+- `dotnet ef migrations add InitialCreate` generó la migración; el `Up` solo crea tablas e índices, sin datos semilla.
+- Primer arranque de la API contra esa base: log `Applying migration '20261209180318_InitialCreate'`; `GET /swagger/index.html` responde 200. Segundo arranque: "No migrations were applied" (idempotente).
+- Con `mysql` dentro del contenedor: tablas `Categories`, `Products`, `Users` y `__EFMigrationsHistory`; `Users` y `Categories` con 0 filas. Índices: `Categories.CategoryName` único, `Products.CategoryId`, `Products.ProductName`, `Users.Username` único. Tipos: `Picture` mediumblob, `UnitPrice` decimal(10,2), `ProductName` varchar(100), `CategoryName` varchar(50). FK `Products → Categories` con `RESTRICT`.
+- Sin `ConnectionStrings__Default` la API falla al arrancar con el mensaje "Falta la cadena de conexión...".
+- `dotnet build`: 0 advertencias, 0 errores; `dotnet format --verify-no-changes` pasa (exit 0).
+- No verificado todavía: carga masiva con `MySqlBulkCopy` desde la API (bloque 4), usuario semilla (bloque 5), pruebas automáticas (bloque 7).
