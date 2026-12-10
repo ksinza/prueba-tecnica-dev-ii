@@ -37,6 +37,22 @@ services:
       Jwt__Key: ${Jwt__Key:?Defina Jwt__Key en .env}
       Seed__Username: ${Seed__Username:?Defina Seed__Username en .env}
       Seed__Password: ${Seed__Password:?Defina Seed__Password en .env}
+      # Orígenes que el navegador puede usar para llamar a la API (CORS): el servidor de desarrollo de Vite y el frontend del compose.
+      Cors__AllowedOrigins__0: http://localhost:5173
+      Cors__AllowedOrigins__1: http://localhost:3000
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Dirección de la API tal como la alcanza el NAVEGADOR del usuario (no el nombre "api" de la red de compose).
+        # Se fija al construir la imagen: Vite la incorpora al JavaScript al empaquetar.
+        VITE_API_URL: http://localhost:8080
+    container_name: pruebatecnica-frontend
+    depends_on:
+      - api
+    ports:
+      - "3000:8080" # nginx sin privilegios escucha en 8080 dentro del contenedor
 
 volumes:
   mysql_data:

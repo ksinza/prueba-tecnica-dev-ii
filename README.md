@@ -8,6 +8,9 @@ Modelo tipo Northwind reducido a dos tablas: `Categories` y `Products`.
 > **Estado:** en construcción, por bloques. Las secciones marcadas con 🚧 se completan
 > en el bloque indicado. Lo que no está marcado ya funciona.
 
+**Ejecutar todo (MySQL + API + frontend):** `cp .env.example .env && docker compose up --build -d`, luego abrir
+**http://localhost:3000** (los pasos completos están en [Cómo clonar, construir y ejecutar](#cómo-clonar-construir-y-ejecutar)).
+
 ## Estructura de la solución
 
 ```
@@ -18,6 +21,7 @@ src/
   Application/               DTOs, interfaces (servicios, repositorios, caché, tokens), servicios, mapeo explícito.
   Infrastructure/            EF Core + MySQL, carga masiva, caché en memoria, JWT, hash de contraseñas.
   Api/                       Controllers, Program.cs, Swagger.
+frontend/                    SPA en React (Vite): src/, Dockerfile y nginx.conf.
 tests/PruebaTecnica.Tests/   xUnit: pruebas unitarias (Moq) y de integración (Testcontainers + WebApplicationFactory), en `Integration/`.
 ```
 
@@ -28,7 +32,7 @@ así Application no conoce EF, MySQL ni la caché concreta. Los controllers solo
 
 ## Cómo clonar, construir y ejecutar
 
-### Ruta principal: Docker Compose (API + MySQL)
+### Ruta principal: Docker Compose (MySQL + API + frontend)
 
 Requisito: Docker. No hace falta tener .NET instalado.
 
@@ -39,8 +43,8 @@ cd prueba-tecnica-dev-ii
 # 1. Variables (contraseñas, clave JWT, usuario semilla). Los valores de ejemplo son de desarrollo.
 cp .env.example .env
 
-# 2. Construir la imagen de la API y levantar todo. La API espera a que MySQL esté "healthy",
-#    aplica las migraciones y crea el usuario semilla al arrancar.
+# 2. Construir las imágenes (API y frontend) y levantar todo. La primera vez tarda unos minutos.
+#    La API espera a que MySQL esté "healthy", aplica las migraciones y crea el usuario semilla al arrancar.
 docker compose up --build -d
 docker compose ps
 
@@ -57,15 +61,27 @@ curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H
   -d '{"name":"CLOUD","description":"Servicios en la nube"}'
 ```
 
-Después, abrir **http://localhost:8080/swagger**, pulsar **Authorize**, pegar el token (`echo $TOKEN`) y probar los endpoints.
+Después:
+
+- **La aplicación: http://localhost:3000.** Iniciar sesión con `Seed__Username` y `Seed__Password` de su `.env` (los de `.env.example`: `admin` / `dev-password-cambiar`).
+  Con las dos categorías creadas, el selector de categorías del listado y del formulario ya las muestra.
+- **Swagger: http://localhost:8080/swagger.** Pulsar **Authorize**, pegar el token (`echo $TOKEN`) y probar los endpoints.
+
 Para apagar: `docker compose down` (conserva los datos) o `docker compose down -v` (los borra).
 
 > **Configuración de demostración, no de producción.** El compose fija `ASPNETCORE_ENVIRONMENT=Development`
 > para que Swagger esté disponible, y las contraseñas y la clave JWT salen del `.env.example`. En un despliegue
 > real se usaría el entorno `Production`, secretos del proveedor y HTTPS.
 
-Puertos del host: API en **8080**; MySQL en **3307** (y no 3306, para no chocar con un MySQL local;
-entre contenedores la API usa `mysql:3306`).
+Puertos del host: frontend en **3000**, API en **8080** y MySQL en **3307** (y no 3306, para no chocar con un MySQL local;
+entre contenedores la API usa `mysql:3306`). Si alguno está ocupado, hay que liberarlo o cambiar el número de la izquierda en `docker-compose.yml`
+(en el frontend, además, el origen permitido por CORS: ver [Frontend en Docker](#frontend-en-docker)).
+
+### Alternativa: frontend en modo desarrollo (`npm run dev`)
+
+Para editar el frontend con recarga en caliente: levantar solo la base y la API (`docker compose up -d mysql api`) y, en otra terminal,
+`cd frontend && npm ci && npm run dev`, y abrir **http://localhost:5173**. Los detalles están en [Frontend (React)](#frontend-react).
+Esa dirección también está permitida por CORS en el compose, así que no hay que tocar nada.
 
 ### Alternativa: ejecutar la API con `dotnet run`
 
@@ -86,8 +102,11 @@ Si falta `ConnectionStrings__Default` o `Jwt__Key`, la API no arranca y lo dice.
 
 `.github/workflows/ci.yml` se ejecuta en cada push y pull request sobre `main`: instala el SDK fijado en
 `global.json`, restaura, verifica `dotnet format --verify-no-changes`, compila tratando las advertencias como
-errores, corre las pruebas (las de integración arrancan un MySQL con Docker, que ya trae `ubuntu-latest`) y construye la
-imagen Docker de la API. No usa secretos. El frontend todavía no tiene un job de CI.
+errores, corre las pruebas (las de integración arrancan un MySQL con Docker, que ya trae `ubuntu-latest`), valida el
+`docker-compose.yml` (`docker compose config -q` con los valores de `.env.example`) y construye la imagen Docker de la API.
+Un segundo job, `frontend`, corre **en paralelo**: instala Node según `frontend/.nvmrc` (con caché de npm), `npm ci`, `npm run lint`,
+`npm run build` y construye la imagen Docker del frontend. No usa secretos. El frontend no tiene pruebas automáticas, así que el job
+no tiene paso de pruebas.
 
 ### Migraciones (herramienta `dotnet-ef` local)
 
@@ -110,7 +129,7 @@ dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project
 `.env.example` trae valores de desarrollo obviamente falsos; los reales no se versionan (`.env` está en `.gitignore`).
 `Jwt:Issuer` y `Jwt:Audience` están en `appsettings.json`.
 
-El frontend se ejecuta por separado con Node (ver la sección [Frontend](#frontend-react)); su servicio en el compose llega en un bloque posterior.
+El frontend es un servicio más del compose (puerto 3000) y también puede ejecutarse por separado con Node (ver la sección [Frontend](#frontend-react)).
 
 ## Endpoints
 
@@ -310,7 +329,7 @@ corre en memoria con `TestServer`, no por red); y la configuración de producci�
 SPA en `frontend/`: React con JavaScript (sin TypeScript), Vite, React Router y Axios. No hay librerías de formularios, de estado ni de componentes visuales.
 Tiene login, protección de rutas, el listado de productos con filtros y paginación, y los formularios de crear y editar. No hay botón de borrar en la interfaz (el enunciado pide crear y editar; el borrado existe en la API: `DELETE /Products/{id}`).
 
-**Requisitos:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up --build`, puerto 8080).
+**Requisitos para el modo desarrollo:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up -d mysql api`, puerto 8080). Con `docker compose up --build` completo no hace falta Node: ver [Frontend en Docker](#frontend-en-docker).
 
 ```bash
 cd frontend
@@ -369,6 +388,26 @@ Página `/products` (`pages/ProductsPage.jsx`), alimentada por `GET /Products` y
   Sin conexión: mensaje general y el formulario conserva lo escrito. Limitación: los mensajes de validación de ASP.NET llegan en inglés y se muestran tal cual (el cliente se adelanta con sus mensajes en español, así que solo se ven si el servidor rechaza algo que el cliente dejó pasar).
 - **Edición:** muestra "Cargando...", "Producto no encontrado." con enlace de vuelta (404 o un id que no es un número) y un error de conexión con botón "Reintentar". La carga usa un `useEffect` con la bandera `ignore`, como el listado.
 - **Mensaje de éxito:** al guardar se navega a `/products` con `navigate('/products', { state: { message } })`. El listado lo lee de `useLocation().state`, lo muestra 4 segundos y lo borra del historial para que no reaparezca al recargar.
+
+### Frontend en Docker
+
+`frontend/Dockerfile` tiene dos etapas, igual que el de la API:
+
+1. **`build`** (`node:22-alpine`): copia primero `package*.json` y hace `npm ci` (mientras no cambien las dependencias, esa capa queda en caché) y luego copia el código y corre `npm run build`.
+2. **`runtime`** (`nginxinc/nginx-unprivileged:1.30-alpine`): solo lleva la carpeta `dist` y `nginx.conf`. No tiene Node ni el código fuente, y nginx corre con un usuario **sin privilegios** (`nginx`, uid 101) y por eso escucha en el
+   puerto 8080 y no en el 80 (un usuario normal no puede abrir puertos por debajo del 1024). El compose lo publica en el **3000** del host.
+
+`nginx.conf` tiene una sola regla, `try_files $uri $uri/ /index.html`: una SPA solo tiene un archivo real (`index.html`) y rutas como `/products` o `/products/5/edit` existen únicamente en el navegador;
+si alguien recarga la página o abre un enlace directo, nginx no encontraría ese archivo y respondería 404. Con la regla devuelve `index.html` y React Router muestra la página correcta.
+
+**Por qué `VITE_API_URL` queda fija al construir la imagen.** Vite no lee variables de entorno cuando la app se ejecuta: al empaquetar (`npm run build`) **reemplaza** `import.meta.env.VITE_API_URL` por el texto de la dirección
+dentro del JavaScript que se sirve. Cuando el contenedor ya está construido, el valor está escrito en los archivos de `dist` y cambiar una variable del contenedor no lo modifica. Por eso se pasa como argumento de construcción
+(`ARG VITE_API_URL` en el Dockerfile; `build.args` en el compose) y vale `http://localhost:8080`: la dirección con la que **el navegador del usuario** alcanza la API (no el nombre `api` de la red interna de compose,
+que el navegador no conoce). No es un secreto: cualquiera puede leerla en el JavaScript del sitio.
+
+**Para cambiarla** (por ejemplo, una API en `https://api.midominio.com`): editar `build.args.VITE_API_URL` en `docker-compose.yml` (o construir con
+`docker compose build --build-arg VITE_API_URL=https://api.midominio.com frontend`) y **reconstruir** la imagen (`docker compose up --build`). Además, la API debe permitir el origen del frontend:
+agregar su dirección en `Cors__AllowedOrigins__N` del servicio `api`. Una alternativa que no exige reconstruir (un `config.js` generado al arrancar el contenedor) no se implementó: añade piezas que no pide el enunciado.
 
 ### CORS
 
@@ -462,6 +501,12 @@ Se actualiza en cada bloque.
 | Limpieza con `DELETE FROM` en la inicialización de cada prueba, sin librerías | Respawn u otra librería de limpieza; recrear la base | Son dos tablas: dos sentencias bastan y se leen en una línea. No se agrega una dependencia para eso. `Users` no se borra para conservar al usuario semilla. |
 | Carrera de categorías forzada con un decorador de prueba sobre el repositorio real | Confiar solo en N peticiones paralelas | Con 10 peticiones la carrera depende del tiempo: con la app caliente no ocurría y la prueba no detectaba el defecto. El decorador espera a que todas hayan comprobado "¿ya existe?" y así el error 1062 ocurre siempre. La base sigue siendo la real. |
 | Configuración de las pruebas con `UseSetting` más una guardia | Variables de entorno del proceso; editar `appsettings` | No toca archivos versionados, gana a las variables de entorno del desarrollador y la guardia evita que una prueba que borra filas apunte, por error, a la base de desarrollo. |
+| El frontend se sirve con nginx como archivos estáticos (`dist`), con `try_files ... /index.html` | Servir con `vite preview` o con Node; no incluir fallback | Una SPA compilada son archivos estáticos: nginx los sirve sin Node ni código fuente, con una imagen mucho más pequeña. Sin el fallback, recargar `/products` daría 404. |
+| `nginxinc/nginx-unprivileged` (usuario `nginx`, puerto 8080) en el compose en el puerto 3000 | La imagen `nginx` oficial (root, puerto 80) | El proceso no corre como root, igual que la API; si alguien lo vulnera, tiene menos permisos dentro del contenedor. 3000 es solo el puerto de entrada del host. |
+| `VITE_API_URL` se fija al **construir** la imagen (`ARG`) | Leerla al ejecutar (`config.js` generado al arrancar) | Vite la incorpora al empaquetar, así que es lo natural y lo más simple. El costo: cambiar la dirección exige reconstruir la imagen (explicado en "Frontend en Docker"). |
+| Dockerfile del frontend con `package*.json` primero y `.dockerignore` (`node_modules`, `dist`, `.env`) | Copiar todo y luego instalar | `npm ci` se repite solo si cambian las dependencias; y no se copian al contexto las dependencias de la máquina ni un `.env` local que cambiaría la dirección de la API. |
+| Orígenes de CORS del servicio `api` en el compose: `http://localhost:5173` (desarrollo) y `http://localhost:3000` (frontend del compose) | Un solo origen; `AllowAnyOrigin` | El navegador solo deja llamar a la API desde esos dos orígenes y los dos modos de ejecución funcionan sin tocar nada. |
+| CI con dos jobs en paralelo (`api`, `frontend`); el de la API valida el compose con `docker compose config -q` | Un solo job; no validar el compose | Son independientes y así un fallo de uno no tapa al otro. Validar el compose detecta variables obligatorias o sintaxis rotas sin levantar nada. |
 | Una sola instancia de Axios con interceptores | `fetch` en cada componente | El token y el manejo del 401 se escriben una vez en lugar de repetirse. |
 | CORS con política explícita y orígenes por configuración | `AllowAnyOrigin`; proxy de Vite | Con `AllowAnyOrigin` cualquier sitio podría llamar a la API desde un navegador con un token robado; el origen permitido cambia por entorno sin recompilar. |
 | JWT en `localStorage` | Cookie `HttpOnly` | **Es lo que pide el enunciado, pero es vulnerable a XSS:** cualquier script inyectado en la página puede leer el token. Se mitiga en parte porque React escapa lo que dibuja y no se usa `dangerouslySetInnerHTML`; en un sistema real sería preferible una cookie `HttpOnly` con protección CSRF. |
