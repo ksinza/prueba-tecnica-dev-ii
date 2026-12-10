@@ -1,7 +1,14 @@
 # AI_NOTES — uso de IA en esta prueba
 
-Documento vivo. Solo hechos reales de la sesión; se actualiza bloque por bloque.
-La transcripción de la sesión se publica en `ai-session/` (revisada, sin datos personales ni secretos).
+## Resumen
+
+Este documento registra cómo se usó un asistente de IA (Claude Code) para construir esta prueba técnica y qué se comprobó de verdad: las decisiones de partida, dónde ayudó la IA, dónde hubo que corregirla y, por bloque de trabajo, lo que se verificó corriendo, lo que falló y lo que **no** se pudo comprobar. Solo contiene hechos de la sesión; los fallos se dejan escritos.
+
+**Cómo se trabajó:** por bloques, en este orden (1, 2, 3, 5, 4A, 4, 6, 8A, 8B, 8C, 7, 8D y 9; las secciones de §4 siguen ese orden). En cada bloque la IA implementaba, verificaba ejecutando (compilar, probar, `curl`, navegador, Docker), actualizaba el README y estas notas, hacía commit y push, miraba el resultado real del CI con `gh` y esperaba la aprobación del autor antes de seguir. Reglas fijas: todo lo que se escribe debe poder explicarse línea por línea, nada fuera de lo que pide el enunciado, y las credenciales reales (`.env`) no se leen.
+
+**Transcripción:** la sesión completa estará en `ai-session/`, revisada para quitar datos personales y secretos (la sube el autor al terminar). Las decisiones iniciales se debatieron en una sesión de planeación aparte, no publicada porque lleva contexto personal; aparecen cerradas en §1.
+
+Secciones: §1 decisiones iniciales · §2 dónde ayudó la IA · §3 dónde se corrigió o ignoró · §4 qué se verificó corriendo (por bloque). Los «no verificado todavía» de los primeros bloques que cubrió después la integración con Testcontainers (bloque 7) están reunidos en la sección de ese bloque.
 
 ## 1. Decisiones iniciales
 
@@ -19,7 +26,6 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 | Categorías "SERVIDORES" y "CLOUD" creadas vía `POST /Category`, no sembradas | `POST /Product` responde 400 con mensaje claro si no existen. |
 | Sin rate limiter en el login ni cola con `Channel` | No están en el enunciado; el limiter queda como mejora futura en el README. Regla: todo extra debe justificarse con una frase o se quita. |
 | `ICacheService` e `ITokenService` definidas en Application, implementadas en Infrastructure | Application no referencia EF, MySQL ni caché concreta. |
-
 | Esquema con Fluent API (una clase por entidad), migración inicial y `Database.Migrate` al arrancar | Domain sin referencias a EF; quien clone el repo solo levanta MySQL y ejecuta la API. |
 | Usuario semilla fuera de la migración (se crea al arrancar, bloque 5) | Evitar credenciales (aunque sea el hash) dentro de una migración versionada. |
 | MySQL en compose con puerto 3307 en el host, `--local-infile=1`, healthcheck y volumen | El 3306 del equipo ya está ocupado por otro MySQL. Credenciales por `.env` (no versionado) con `.env.example` versionado. |
@@ -27,15 +33,19 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 
 ## 2. Dónde ayudó la IA
 
-- Bloque 6: caché del detalle de producto (`ICacheService`, `MemoryCacheService`, invalidación en PUT/DELETE) y 17 pruebas unitarias nuevas.
-- Bloque 4: carga masiva (`POST /Product`, `IProductBulkWriter`, `MySqlBulkCopy` por lotes en una transacción), 18 pruebas unitarias nuevas y mediciones de rendimiento.
-- Bloque 4A: Dockerfile multi-etapa, servicio `api` en el compose y workflow de CI.
-- Bloque 5: seguridad JWT (login, PBKDF2, usuario semilla, política por defecto, Swagger con Authorize) y 17 pruebas unitarias nuevas.
-- Bloque 3: servicios, repositorios, DTOs, mapeo explícito, controllers, manejo de errores y 23 pruebas unitarias.
-- Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
-- Bloque 1: esqueleto de la solución (sln, 4 capas + pruebas, referencias, limpieza de la plantilla) y README inicial.
 - Paso 1: preparar el spike de carga masiva (código, ejecución en Docker, medición) y redactar estas notas.
 - Verificar la compatibilidad Pomelo/EF Core antes de elegir versión (ver §3: la primera versión que `dotnet add package` instaló era Pomelo 9.0.0).
+- Bloque 1: esqueleto de la solución (sln, 4 capas + pruebas, referencias, limpieza de la plantilla) y README inicial.
+- Bloque 2: entidades, configuraciones EF, migración inicial, compose y arranque con migraciones automáticas.
+- Bloque 3: servicios, repositorios, DTOs, mapeo explícito, controllers, manejo de errores y 23 pruebas unitarias.
+- Bloque 5: seguridad JWT (login, PBKDF2, usuario semilla, política por defecto, Swagger con Authorize) y 17 pruebas unitarias nuevas.
+- Bloque 4A: Dockerfile multi-etapa, servicio `api` en el compose y workflow de CI.
+- Bloque 4: carga masiva (`POST /Product`, `IProductBulkWriter`, `MySqlBulkCopy` por lotes en una transacción), 18 pruebas unitarias nuevas y mediciones de rendimiento.
+- Bloque 6: caché del detalle de producto (`ICacheService`, `MemoryCacheService`, invalidación en PUT/DELETE) y 17 pruebas unitarias nuevas.
+- Bloques 8A, 8B y 8C: frontend (arranque con login, guard, rutas y CORS; listado con filtros y paginación; formularios de crear y editar) y `GET /Category`.
+- Bloque 7: pruebas de integración con Testcontainers y `WebApplicationFactory` (36 pruebas) y los sabotajes que demostraron que pueden fallar.
+- Bloque 8D: Dockerfile y nginx del frontend, servicio en el compose y job de CI del frontend.
+- Bloque 9: revisión final del README (arranque rápido, tabla de cumplimiento, verificación de cada afirmación y ejecución literal desde un clon limpio) y esta pasada de las notas.
 
 ## 3. Dónde se corrigió o ignoró a la IA
 
@@ -61,7 +71,7 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 - Bloque 6: la primera versión de las pruebas de TTL comprobaba también que el valor "seguía vivo dentro del TTL" y que el TTL es absoluto, con esperas de decenas de milisegundos. Esas aserciones pueden fallar en un runner lento (la espera real supera el TTL) y dar un fallo intermitente en CI. Se dejó solo la que no puede romperse por esperar de más (vence tras el TTL) y se cubre "sigue vivo" con un TTL largo. Quedaron 75 pruebas (de 76).
 - Bloque 6: el log de comandos de EF ya estaba en `Information` por defecto (porque `Logging:LogLevel:Default` es `Information`): cada SQL salía siempre. Para cumplir "activarlo solo para la verificación", se dejó `Microsoft.EntityFrameworkCore.Database.Command` en `Warning` en `appsettings.json` y se activó con una variable de entorno (`Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command=Information`) desde un archivo de override de compose fuera del repo, que se borró al terminar. Comprobado al final: sin el override, `GET` del detalle deja 0 comandos `Executed DbCommand` en el log.
 - Bloque 6, fallos propios de la verificación: (1) el id 54321 que elegí no existe (los ids de la carga masiva tienen huecos: 100.000 filas con `max(ProductId)` = 115.535), así que mi primera "doble lectura" fue 404 dos veces; se repitió con un id que existe (65536, elegido con `select ... offset 50000`); (2) mi primer contador de `SELECT` usaba un patrón con comillas mal escapadas y dio 0; (3) el listado de "comandos SQL del PUT" salió vacío porque mi filtro no contaba el prefijo del log de compose; (4) el primer script de tiempos dio `n=1` y `0.00 ms` (curl fallando) y no se identificó la causa; se reescribió como archivo, con comprobación del código HTTP 200 en cada petición, y dio n=40. Ninguno afectó al código del repo.
-- (Se irá completando con correcciones reales de los siguientes bloques.)
+- Bloques 8A a 9: las correcciones propias (lint, CORS con `127.0.0.1`, controles desmontados, scripts de verificación que fallaron, pruebas que no detectaban el defecto, el volumen compartido del clon) están escritas en la sección de cada bloque de §4, junto con lo verificado.
 
 ## 4. Qué se verificó corriendo
 
@@ -107,7 +117,7 @@ Caveat: es un spike en una máquina local con MySQL en contenedor; los números 
 - Con `mysql` dentro del contenedor: tablas `Categories`, `Products`, `Users` y `__EFMigrationsHistory`; `Users` y `Categories` con 0 filas. Índices: `Categories.CategoryName` único, `Products.CategoryId`, `Products.ProductName`, `Users.Username` único. Tipos: `Picture` mediumblob, `UnitPrice` decimal(10,2), `ProductName` varchar(100), `CategoryName` varchar(50). FK `Products → Categories` con `RESTRICT`.
 - Sin `ConnectionStrings__Default` la API falla al arrancar con el mensaje "Falta la cadena de conexión...".
 - `dotnet build`: 0 advertencias, 0 errores; `dotnet format --verify-no-changes` pasa (exit 0).
-- No verificado todavía: carga masiva con `MySqlBulkCopy` desde la API (bloque 4), usuario semilla (bloque 5), pruebas automáticas (bloque 7).
+- No verificado todavía: carga masiva con `MySqlBulkCopy` desde la API (bloque 4), usuario semilla (bloque 5), pruebas automáticas (bloque 7). Sin pruebas automáticas en este bloque (las primeras llegaron en el bloque 3).
 
 ### Bloque 3 — categorías y productos
 
@@ -152,6 +162,7 @@ Contra la API y el MySQL del compose, con `Jwt__ExpiryMinutes=1` y las variables
 - Los pasos del CI se ejecutaron antes en local con el mismo comando: `dotnet format --verify-no-changes` (exit 0), `dotnet build -c Release -p:TreatWarningsAsErrors=true` (0 errores) y `dotnet test` (40 pruebas, 0 fallos).
 - Avisos que siguen en el log y no se corrigen: dos `warn` de DataProtection ("Storing keys in a directory ... may not be persisted outside of the container"); la API no usa Data Protection para nada (los JWT no dependen de él), así que no afecta.
 - Los datos de la base de desarrollo del proyecto (volumen anterior) no se tocaron; el clon usó su propio volumen, que se eliminó con `docker compose down -v`.
+- No verificado: que la imagen de la API arranque en amd64 (el CI la construye en `ubuntu-latest`, pero solo se ejecutó en arm64 local).
 
 ### Bloque 4A — resultado real del CI en GitHub Actions
 
@@ -199,7 +210,7 @@ API en contenedor con 100.000 productos cargados con `POST /Product` (`inserted:
 - **Advertencia de lint real y su corrección:** `react/only-export-components` avisó en `AuthContext.jsx` porque exporta `AuthProvider` y `useAuth` juntos. No es un error (afecta solo al recargado en caliente), así que se mantuvo la estructura pedida con un comentario `oxlint-disable-next-line` que lo explica, en lugar de partir el archivo en tres.
 - **Error mío evitado a tiempo:** arranqué Vite con `--host 127.0.0.1` y la API solo permite el origen `http://localhost:5173`; el navegador habría fallado por CORS. Se reinició con la configuración por defecto (`localhost`) y se dejó la advertencia en el README.
 - **Comprobado:** `npm run lint` (sin avisos, salida 0), `npm run build` (89 módulos, `dist/` de ~320 kB JS) y Vite sirviendo contra la API del compose. **En un navegador real (Chrome, con las herramientas de automatización de la sesión):** `/products` sin sesión redirige a `/login` (guard); enviar el formulario vacío muestra "El usuario es obligatorio." y "La contraseña es obligatoria." sin llamar a la API; credenciales inventadas muestran "Usuario o contraseña incorrectos" y se queda en `/login` (la petición cruzó CORS y el interceptor no redirigió en el login).
-- **NO comprobado:** el login con credenciales correctas, la navegación a `/products` tras el login, que el token quede en `localStorage`, que el interceptor agregue el `Authorization` en una petición real y el cierre de sesión. Para el login real necesitaba las credenciales semilla del `.env` local y el sistema de permisos de la sesión me negó leer ese archivo; no se rodeó. Kevin y su asistente deben probarlo a mano.
+- **NO comprobado en este bloque (se comprobó después, en el bloque 8B, con login real):** el login con credenciales correctas, la navegación a `/products` tras el login, que el token quede en `localStorage`, que el interceptor agregue el `Authorization` en una petición real y el cierre de sesión. Para el login real necesitaba las credenciales semilla del `.env` local y el sistema de permisos de la sesión me negó leer ese archivo; no se rodeó. Kevin y su asistente deben probarlo a mano.
 - Sin pruebas de frontend (fuera de alcance de este bloque) y sin CI de frontend todavía.
 - CI del bloque 8A: push `c45b344..2f9ba9b`; ejecución 48619271809 del workflow `CI`: **success** en 1 min 14 s. La carpeta `frontend/` no afectó al CI de .NET (solo construye la solución); se agregó `frontend/` a `.dockerignore` para que no entre al contexto de la imagen de la API. Antes de subir se corrieron localmente format, build con advertencias como error, 75 pruebas y `docker build` de la API: todo en verde.
 
@@ -290,3 +301,31 @@ API en contenedor con 100.000 productos cargados con `POST /Product` (`inserted:
 - **No verifiqué:** que el origen no permitido sea realmente bloqueado por un navegador (solo la ausencia de la cabecera con curl); el comportamiento en Firefox/Safari; el reinicio del contenedor frontend si la API aún no está lista (nginx no depende de ella en tiempo de ejecución, solo el navegador); la imagen en arm64 vs amd64 más allá de esta máquina (el CI usa amd64).
 - **Verifiqué en local solo con `docker compose config -q`** el nuevo paso del CI; el resultado real del CI está más abajo.
 - **CI del bloque 8D (real):** push `ed5bc63..48a93cf`; ejecución 48635453564 con **dos jobs en paralelo, ambos success, a la primera** (sin fallos de entorno): `frontend` en 17 s (`npm ci`, oxlint "0 warnings and 0 errors", `vite build` y `docker build` de la imagen, todos success) y `api` en 1 min 49 s (incluye el nuevo paso `Validar docker-compose`, success). El primer CI del frontend no falló, así que no hay fallo que registrar. Lo que el CI NO prueba: que la imagen arranque ni que sirva la SPA (solo se construye); eso se verificó a mano desde el clon limpio.
+
+### Bloque 9 — revisión final del README y cierre del repositorio
+
+No se tocó código de la API ni del frontend: solo `README.md` y estas notas.
+
+**Cambios en el README (los defectos los destapó la revisión, no los puse a propósito):**
+- Reestructurado: arranque rápido en las primeras líneas, una tabla «Cumplimiento de requisitos» (requisito, dónde, cómo comprobarlo; 12 filas) y secciones ordenadas (cómo ejecutar, endpoints, pruebas, CI, frontend, decisiones, escalado). Se quitaron la nota «en construcción», los 🚧, la columna «Bloque» de la tabla de endpoints, «se actualiza en cada bloque» y «llega en el bloque 5»; las únicas coincidencias de «bloque» que quedan son «bloqueo»/«bloquea».
+- **Defecto real desde el bloque 8C:** la tabla «Requerimiento → implementación en React» estaba partida en tres por líneas en blanco, y las dos últimas no tenían encabezado (se veían mal). Se unió en una.
+- **Contradicción real:** los ejemplos usaban el puerto 5099 y el bloque de `dotnet run` no lo fijaba (el perfil de lanzamiento usa otros). Ahora `dotnet run ... --urls http://localhost:8080` y todos los ejemplos usan 8080.
+- Duplicados quitados: los pasos de login y categorías repetidos en tres sitios, el bloque de `npm run dev` repetido en dos, una fila de decisiones de las interfaces repetida y una frase del frontend repetida.
+- Cifras: la prueba de «unos 13 s» pasó a «18 s desde un clon limpio (con restaurar y compilar), ~13 s ya compilado, 27 s en GitHub Actions», con fecha y máquina. Las mediciones de rendimiento llevan fecha (9/12/2026) y la máquina (M2 Pro, 10 núcleos, 16 GB, Docker con 8 GB y 10 CPU; datos comprobados con `sysctl` y `docker info`). Se quitó «la primera vez tarda unos minutos» porque no la medí en frío.
+- Comprobado contra el código o la ejecución: 77 + 36 = 113 pruebas; los 8 endpoints de la prueba de 401; puertos 3000/8080/3307; nombres de variables (`.env.example`, `appsettings.json`); versiones (Pomelo 8.0.3, JwtBearer 8.0.34, `dotnet-ef` 8.0.34, SDK 8.0.401, PBKDF2 con 600.000 iteraciones y sal de 16 bytes, Vite 8.4.2, tamaños de página 10/20/50); y los 21 enlaces internos del README contra sus encabezados (ninguno roto).
+
+**Ejecución literal desde un clon limpio** (se extrajeron los bloques de código del README tal como están escritos, con `git clone` del repositorio público):
+1. **Mi primer intento fue defectuoso.** `git clone` crea la carpeta `prueba-tecnica-dev-ii`, que se llama igual que el proyecto de desarrollo, así que Compose usó el mismo nombre de proyecto y **el mismo volumen de datos**. Las categorías ya existían (409 en vez de 201), tardó 12 s y la carga masiva sumó 100.000 filas a la base de desarrollo (199.999, `max(ProductId)` 231.072). Lo vi en la salida. No había ejecutado `down -v`, así que el volumen siguió intacto. Comprobé por id que las filas nuevas eran exactamente las de `ProductId > 115537` (100.000, frente a 99.999 anteriores), borré solo esas y la base quedó en 99.999 productos y 2 categorías. Repetí todo con `COMPOSE_PROJECT_NAME=litclone` (solo en mi entorno de prueba, no en el README). El README ahora avisa de que el nombre de la carpeta define el proyecto y el volumen.
+2. **Arranque rápido** en base vacía: categorías 201 (ids 1 y 2), carga `{"inserted":100000,"elapsedMilliseconds":694}`, 12 s en total con capas de imagen ya en caché; `docker compose ps` con los tres servicios (MySQL healthy); la API aplicó `InitialCreate` y creó el usuario semilla; la consulta de la tabla de cumplimiento (copiada del README) devolvió solo CLOUD 50.079 y SERVIDORES 49.921; `GET /Products` sin token 401; `:3000/` y `:3000/products` 200; `docker compose config -q` correcto.
+3. **Pruebas** (comandos del README): `dotnet test` 113 pasadas (18 s), solo integración 36 (13 s), solo unitarias 77 (3 s), con el stack del clon arriba (Testcontainers usó otro contenedor y puertos aleatorios).
+4. **`dotnet run`**: tras el `docker compose stop api` que indica el README, el bloque compiló y arrancó; Swagger respondió 200 a los ~8 s y el login funcionó.
+5. **`npm run dev`**: `npm ci` y Vite (8.4.2, listo en 723 ms) funcionaron tal cual; el preflight desde `http://localhost:5173` devolvió 204 con `Access-Control-Allow-Origin`; `npm run lint` y `npm run build` correctos.
+6. Limpieza con el proyecto aislado (`down -v --rmi local`): sin imágenes ni volumen `litclone`; el volumen de desarrollo seguía ahí; `docker compose up -d` y 99.999 productos, 2 categorías.
+- **Ambigüedad corregida:** el README mandaba hacer login inmediatamente después de `up -d`, cuando la API todavía puede estar migrando; se agregó un bucle `until curl ... swagger` (precaución: en mis ejecuciones no llegó a hacer falta).
+
+**No pude comprobar:**
+- **Node 22:** la máquina solo tiene Node 26.5.0 (nvm no tiene la 22). El frontend corrió aquí con 26.5.0; la 22 de `.nvmrc` solo se ha ejercitado en el CI y en la imagen `node:22-alpine`. No instalé otra versión para no tocar el equipo.
+- El arranque rápido **en frío** (sin capas ni imágenes en caché) y en Linux o Windows. Las pruebas de integración sin Docker (ver bloque 7).
+- Que el nombre de la empresa no aparezca en ningún archivo: no lo conozco, así que no pude buscarlo; solo revisé que ninguna ruta local ni el término «sbs» (el prefijo del usuario del equipo) aparezcan en lo versionado.
+
+**Repaso del repositorio:** 107 archivos versionados, sin `bin/`, `obj/`, `node_modules`, `dist`, `.env` ni `.DS_Store`; `.env`, `appsettings.Development.json`, `frontend/node_modules` y `frontend/dist` confirmados como ignorados con `git check-ignore`. Búsqueda de secretos: solo aparece `spike_pwd`, la contraseña de un contenedor desechable del spike (`docs/spike-bulk-insert/`, que sigue como evidencia y está enlazado desde el README y estas notas), y las referencias a variables en el compose. Sin rutas locales. Observaciones que **no** cambié: `kevin` como nombre de usuario de ejemplo en dos líneas de `TokenServiceTests.cs`, y que `CLAUDE.md` (instrucciones del proyecto) está versionado. La descripción del repositorio en GitHub («Prueba técnica Desarrollador II: API REST .NET 8 + MySQL y SPA React») sigue siendo correcta; no tiene temas (topics).

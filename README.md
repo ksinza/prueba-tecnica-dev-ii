@@ -5,11 +5,65 @@
 Prueba técnica Desarrollador II — API REST (.NET 8 + MySQL 8) y SPA (React).
 Modelo tipo Northwind reducido a dos tablas: `Categories` y `Products`.
 
-> **Estado:** en construcción, por bloques. Las secciones marcadas con 🚧 se completan
-> en el bloque indicado. Lo que no está marcado ya funciona.
+## Arranque rápido
 
-**Ejecutar todo (MySQL + API + frontend):** `cp .env.example .env && docker compose up --build -d`, luego abrir
-**http://localhost:3000** (los pasos completos están en [Cómo clonar, construir y ejecutar](#cómo-clonar-construir-y-ejecutar)).
+Requisitos: Docker con Compose, `curl` y `python3` (solo para extraer el token del JSON). No hace falta .NET ni Node.
+Los valores de `.env.example` son de desarrollo.
+
+```bash
+git clone https://github.com/ksinza/prueba-tecnica-dev-ii.git
+cd prueba-tecnica-dev-ii
+
+# 1. Variables (contraseñas, clave JWT, usuario semilla)
+cp .env.example .env
+
+# 2. Construir y levantar MySQL + API + frontend (la primera vez descarga las imágenes base y compila: depende de la conexión).
+docker compose up --build -d
+#    La API migra la base y crea el usuario semilla al arrancar: esperar a que responda.
+until curl -sf -o /dev/null http://localhost:8080/swagger/index.html; do sleep 2; done
+
+# 3. Login: guarda el token en una variable
+set -a; source .env; set +a
+TOKEN=$(curl -s -X POST http://localhost:8080/Auth/login -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$Seed__Username\",\"password\":\"$Seed__Password\"}" \
+  | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+# 4. Crear las dos categorías (no vienen sembradas)
+curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"SERVIDORES","description":"Equipos físicos"}'
+curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"CLOUD","description":"Servicios en la nube"}'
+
+# 5. (Opcional) Carga masiva de 100.000 productos repartidos entre esas dos categorías
+curl -X POST http://localhost:8080/Product -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"count":100000}'
+```
+
+Después:
+
+- **La aplicación: http://localhost:3000.** Iniciar sesión con el usuario y la contraseña de `Seed__Username` / `Seed__Password`
+  de su `.env` (los de `.env.example`: `admin` / `dev-password-cambiar`).
+- **Swagger: http://localhost:8080/swagger.** Pulsar **Authorize**, pegar el token (`echo $TOKEN`) y probar los endpoints.
+- **Apagar:** `docker compose down` (conserva los datos) o `docker compose down -v` (los borra).
+
+## Cumplimiento de requisitos
+
+Índice para quien evalúe: qué se pedía, dónde está y cómo comprobarlo.
+
+| Requisito | Dónde se cumple | Cómo comprobarlo |
+|---|---|---|
+| Clonar, construir y ejecutar en local | [Arranque rápido](#arranque-rápido) y [Cómo clonar, construir y ejecutar](#cómo-clonar-construir-y-ejecutar) | Seguir el arranque rápido en un clon limpio: `docker compose ps` muestra `mysql` (healthy), `api` y `frontend`, y http://localhost:3000 abre el login |
+| Decisiones arquitectónicas documentadas | [Decisiones arquitectónicas](#decisiones-arquitectónicas): decisión, alternativa descartada y motivo; más [`local_infile`](#carga-masiva-y-local_infile) y [rendimiento](#rendimiento-referencia) | Leer la tabla: cada fila dice qué se eligió y por qué |
+| Escalado horizontal en la nube | [Escalado horizontal en la nube](#escalado-horizontal-en-la-nube) | Leer la sección: API sin estado, caché distribuida, réplicas de lectura y carga por cola (estas dos últimas, solo como idea) |
+| Dockerfile y docker-compose | `Dockerfile` (API), `frontend/Dockerfile` y `docker-compose.yml` (MySQL + API + frontend) | `docker compose up --build -d` y `docker compose ps`; `docker compose config -q` valida el archivo |
+| Integración continua | `.github/workflows/ci.yml`: jobs `api` y `frontend` en paralelo ([Integración continua](#integración-continua)) | Pestaña Actions del repositorio (o la insignia de arriba): los dos jobs en verde |
+| Pruebas unitarias y de integración | [Pruebas](#pruebas): `tests/PruebaTecnica.Tests` (77 unitarias y 36 de integración con un MySQL real en un contenedor) | `dotnet test PruebaTecnica.sln` (las de integración necesitan Docker) |
+| Endpoints: crear categorías, carga masiva, listar con paginación, filtros y búsqueda por nombre, detalle, actualizar y borrar | [Endpoints](#endpoints) | Swagger en http://localhost:8080/swagger o los `curl` de esa sección; todos exigen token salvo el login |
+| Carga de 100.000 productos | `POST /Product` (100.000 por defecto): `ProductBulkLoadService` y `MySqlProductBulkWriter` ([Carga masiva](#carga-masiva-post-product)) | El paso 5 del arranque rápido responde `{"inserted":100000,...}` (en la máquina de referencia, menos de un segundo) |
+| Productos asociados a las categorías SERVIDORES y CLOUD | La carga reparte al azar solo entre esas dos categorías (se buscan por nombre) y responde 400 si falta alguna | `docker compose exec mysql sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SELECT c.CategoryName, COUNT(*) FROM Products p JOIN Categories c ON c.CategoryId = p.CategoryId GROUP BY c.CategoryName"'` muestra solo SERVIDORES y CLOUD |
+| Autenticación con JWT | Login, política por defecto que exige token y hash PBKDF2 ([Endpoints](#endpoints), [decisiones](#decisiones-arquitectónicas)) | `curl -i http://localhost:8080/Products` responde 401; con el token del arranque rápido, 200 |
+| Caché | [Caché](#caché): detalle de producto, TTL, límite e invalidación | Pruebas `ProductFlowIntegrationTests` y la sección «Ver el SQL que ejecuta EF» |
+| Frontend en React: login, token en `localStorage`, interceptor de Axios, guard de rutas, listado con paginación y filtros, formularios de crear y editar | [Frontend (React)](#frontend-react) y su [tabla de equivalencias](#requerimiento-del-enunciado--implementación-en-react) | Abrir http://localhost:3000 e iniciar sesión |
 
 ## Estructura de la solución
 
@@ -23,6 +77,12 @@ src/
   Api/                       Controllers, Program.cs, Swagger.
 frontend/                    SPA en React (Vite): src/, Dockerfile y nginx.conf.
 tests/PruebaTecnica.Tests/   xUnit: pruebas unitarias (Moq) y de integración (Testcontainers + WebApplicationFactory), en `Integration/`.
+docs/spike-bulk-insert/      Código del spike que comparó MySqlBulkCopy con inserts por lotes de EF (resultados en la sección de carga masiva).
+Dockerfile                   Imagen de la API (multi-etapa).
+docker-compose.yml           MySQL + API + frontend.
+.env.example                 Variables de ejemplo (de desarrollo) para copiar a .env.
+.github/workflows/ci.yml     CI: dos jobs, api y frontend.
+AI_NOTES.md                  Cómo se trabajó con IA: decisiones, correcciones y qué se verificó.
 ```
 
 Dependencias entre capas: `Api → Application`, `Api → Infrastructure` (solo para registrar servicios en
@@ -34,58 +94,28 @@ así Application no conoce EF, MySQL ni la caché concreta. Los controllers solo
 
 ### Ruta principal: Docker Compose (MySQL + API + frontend)
 
-Requisito: Docker. No hace falta tener .NET instalado.
+Los comandos están en el [arranque rápido](#arranque-rápido). `docker compose up --build -d` construye dos imágenes (API y frontend) y levanta tres servicios:
 
-```bash
-git clone https://github.com/ksinza/prueba-tecnica-dev-ii.git
-cd prueba-tecnica-dev-ii
+| Servicio | Puerto del host | Qué es |
+|---|---|---|
+| `mysql` | 3307 (y no 3306, para no chocar con un MySQL local; entre contenedores la API usa `mysql:3306`) | MySQL 8.0 con `--local-infile=1`, healthcheck y un volumen para los datos |
+| `api` | 8080 | La API; espera a que MySQL esté "healthy", aplica las migraciones y crea el usuario semilla al arrancar |
+| `frontend` | 3000 | La SPA servida por nginx (ver [Frontend en Docker](#frontend-en-docker)) |
 
-# 1. Variables (contraseñas, clave JWT, usuario semilla). Los valores de ejemplo son de desarrollo.
-cp .env.example .env
+El nombre de la carpeta del proyecto es también el nombre del proyecto de Compose, y de él depende el del volumen de datos: dos copias del repositorio
+en carpetas con el mismo nombre compartirían la base de datos (y los nombres de contenedor fijos impiden tenerlas arriba a la vez).
 
-# 2. Construir las imágenes (API y frontend) y levantar todo. La primera vez tarda unos minutos.
-#    La API espera a que MySQL esté "healthy", aplica las migraciones y crea el usuario semilla al arrancar.
-docker compose up --build -d
-docker compose ps
-
-# 3. Login: guarda el token en una variable
-set -a; source .env; set +a
-TOKEN=$(curl -s -X POST http://localhost:8080/Auth/login -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$Seed__Username\",\"password\":\"$Seed__Password\"}" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
-
-# 4. Crear las dos categorías (no vienen sembradas)
-curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"SERVIDORES","description":"Equipos físicos"}'
-curl -X POST http://localhost:8080/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"CLOUD","description":"Servicios en la nube"}'
-```
-
-Después:
-
-- **La aplicación: http://localhost:3000.** Iniciar sesión con `Seed__Username` y `Seed__Password` de su `.env` (los de `.env.example`: `admin` / `dev-password-cambiar`).
-  Con las dos categorías creadas, el selector de categorías del listado y del formulario ya las muestra.
-- **Swagger: http://localhost:8080/swagger.** Pulsar **Authorize**, pegar el token (`echo $TOKEN`) y probar los endpoints.
-
-Para apagar: `docker compose down` (conserva los datos) o `docker compose down -v` (los borra).
+Si alguno de esos puertos está ocupado hay que liberarlo o cambiar el número de la izquierda en `docker-compose.yml`
+(en el frontend, además, el origen permitido por CORS: `Cors__AllowedOrigins__1` del servicio `api`).
 
 > **Configuración de demostración, no de producción.** El compose fija `ASPNETCORE_ENVIRONMENT=Development`
 > para que Swagger esté disponible, y las contraseñas y la clave JWT salen del `.env.example`. En un despliegue
 > real se usaría el entorno `Production`, secretos del proveedor y HTTPS.
 
-Puertos del host: frontend en **3000**, API en **8080** y MySQL en **3307** (y no 3306, para no chocar con un MySQL local;
-entre contenedores la API usa `mysql:3306`). Si alguno está ocupado, hay que liberarlo o cambiar el número de la izquierda en `docker-compose.yml`
-(en el frontend, además, el origen permitido por CORS: ver [Frontend en Docker](#frontend-en-docker)).
-
-### Alternativa: frontend en modo desarrollo (`npm run dev`)
-
-Para editar el frontend con recarga en caliente: levantar solo la base y la API (`docker compose up -d mysql api`) y, en otra terminal,
-`cd frontend && npm ci && npm run dev`, y abrir **http://localhost:5173**. Los detalles están en [Frontend (React)](#frontend-react).
-Esa dirección también está permitida por CORS en el compose, así que no hay que tocar nada.
-
 ### Alternativa: ejecutar la API con `dotnet run`
 
-Requisitos: SDK de .NET 8.0.401 (lo fija `global.json`) y Docker solo para MySQL.
+Requisitos: SDK de .NET 8.0.401 (lo fija `global.json`) y Docker solo para MySQL. Si el compose completo está arriba, hay que bajar la API
+(`docker compose stop api`) porque usaría el mismo puerto 8080.
 
 ```bash
 cp .env.example .env
@@ -93,29 +123,24 @@ docker compose up -d mysql          # solo la base (puerto 3307, local_infile ac
 set -a; source .env; set +a         # ConnectionStrings__Default, Jwt__Key, Seed__*
 export ASPNETCORE_ENVIRONMENT=Development   # para tener Swagger
 dotnet build PruebaTecnica.sln
-dotnet run --project src/Api        # imprime la URL; Swagger en /swagger
+dotnet run --project src/Api --urls http://localhost:8080    # Swagger en /swagger
 ```
 
-Si falta `ConnectionStrings__Default` o `Jwt__Key`, la API no arranca y lo dice.
+Si falta `ConnectionStrings__Default` o `Jwt__Key`, la API no arranca y lo dice. Con esta API en marcha, el login y las categorías se crean con los
+pasos 3 y 4 del arranque rápido.
 
-### Integración continua
+### Alternativa: el frontend en modo desarrollo (`npm run dev`)
 
-`.github/workflows/ci.yml` se ejecuta en cada push y pull request sobre `main`: instala el SDK fijado en
-`global.json`, restaura, verifica `dotnet format --verify-no-changes`, compila tratando las advertencias como
-errores, corre las pruebas (las de integración arrancan un MySQL con Docker, que ya trae `ubuntu-latest`), valida el
-`docker-compose.yml` (`docker compose config -q` con los valores de `.env.example`) y construye la imagen Docker de la API.
-Un segundo job, `frontend`, corre **en paralelo**: instala Node según `frontend/.nvmrc` (con caché de npm), `npm ci`, `npm run lint`,
-`npm run build` y construye la imagen Docker del frontend. No usa secretos. El frontend no tiene pruebas automáticas, así que el job
-no tiene paso de pruebas.
-
-### Migraciones (herramienta `dotnet-ef` local)
-
-`dotnet-ef` 8.x va como herramienta local del repositorio (`.config/dotnet-tools.json`), no global:
+Para editar el frontend con recarga en caliente hace falta Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API en el puerto 8080
+(por ejemplo `docker compose up -d mysql api`). En otra terminal:
 
 ```bash
-dotnet tool restore
-dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project src/Api --output-dir Persistence/Migrations
+cd frontend
+npm ci                   # instala exactamente lo que fija package-lock.json
+npm run dev              # http://localhost:5173
 ```
+
+Abrir **http://localhost:5173** (no `127.0.0.1`: ese es el origen que la API permite; ver [CORS](#cors)). El compose ya permite ese origen. Más detalles en [Frontend (React)](#frontend-react).
 
 ### Variables de entorno de la API
 
@@ -129,45 +154,40 @@ dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project
 `.env.example` trae valores de desarrollo obviamente falsos; los reales no se versionan (`.env` está en `.gitignore`).
 `Jwt:Issuer` y `Jwt:Audience` están en `appsettings.json`.
 
-El frontend es un servicio más del compose (puerto 3000) y también puede ejecutarse por separado con Node (ver la sección [Frontend](#frontend-react)).
+### Migraciones (herramienta `dotnet-ef` local)
+
+`dotnet-ef` 8.x va como herramienta local del repositorio (`.config/dotnet-tools.json`), no global:
+
+```bash
+dotnet tool restore
+dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project src/Api --output-dir Persistence/Migrations
+```
 
 ## Endpoints
 
 Todos los endpoints exigen un JWT (cabecera `Authorization: Bearer <token>`) salvo `POST /Auth/login`.
 Sin token, con token inválido o vencido: 401. Todavía no hay roles, así que el 403 no aplica.
-Los ejemplos de abajo usan `http://localhost:5099` (API con `dotnet run --urls http://localhost:5099`); con Docker Compose el puerto es 8080.
+Los ejemplos suponen la API en `http://localhost:8080` (Docker Compose, o `dotnet run --urls http://localhost:8080`) y la variable `TOKEN` del [arranque rápido](#arranque-rápido).
 
-| Método y ruta | Qué hace | Bloque |
-|---|---|---|
-| `GET /Category` | Lista `[{ "id", "name" }]` ordenada por nombre, sin foto ni descripción y sin paginación (son pocas). **Existe para el formulario de productos y el filtro del listado que pide el enunciado**; es lo único fuera de los endpoints literales del enunciado | 8B |
-| `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD"). 201 con el cuerpo (sin `Location`: no hay `GET /Category/{id}`); nombre duplicado: 409 | 3 |
-| `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (opcional; 100000 por defecto; de 1 a 1000000), genera productos aleatorios y los inserta. 201 con `{ inserted, elapsedMilliseconds }`; faltan categorías o `count` fuera de rango: 400 | 4 |
-| `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 | 3 |
-| `GET /Products` | Listado paginado con filtros y búsqueda por nombre | 3 |
-| `GET /Products/{id}` | Detalle con la categoría y su foto en base64 (cacheado 5 min, ver "Caché"). No existe: 404 | 3 y 6 |
-| `PUT /Products/{id}` | Actualiza e invalida la caché de ese producto. 204; no existe: 404; categoría inexistente: 400 | 3 y 6 |
-| `DELETE /Products/{id}` | Borra e invalida la caché de ese producto. 204; no existe: 404 | 3 y 6 |
-| `POST /Auth/login` | Recibe `{ username, password }` y responde `{ token, expiresAt }`. Credenciales inválidas: 401 | 5 |
+| Método y ruta | Qué hace |
+|---|---|
+| `GET /Category` | Lista `[{ "id", "name" }]` ordenada por nombre, sin foto ni descripción y sin paginación (son pocas). **Existe para el formulario de productos y el filtro del listado que pide el enunciado**; es lo único fuera de los endpoints literales del enunciado |
+| `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD"). 201 con el cuerpo (sin `Location`: no hay `GET /Category/{id}`); nombre duplicado: 409 |
+| `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (opcional; 100000 por defecto; de 1 a 1000000), genera productos aleatorios y los inserta. 201 con `{ inserted, elapsedMilliseconds }`; faltan categorías o `count` fuera de rango: 400 |
+| `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 |
+| `GET /Products` | Listado paginado con filtros y búsqueda por nombre |
+| `GET /Products/{id}` | Detalle con la categoría y su foto en base64 (cacheado 5 min, ver "Caché"). No existe: 404 |
+| `PUT /Products/{id}` | Actualiza e invalida la caché de ese producto. 204; no existe: 404; categoría inexistente: 400 |
+| `DELETE /Products/{id}` | Borra e invalida la caché de ese producto. 204; no existe: 404 |
+| `POST /Auth/login` | Recibe `{ username, password }` y responde `{ token, expiresAt }`. Credenciales inválidas: 401 |
 
-### Flujo de arranque: login, categorías y un producto
+### Ejemplo: crear un producto
 
-El usuario semilla sale de `Seed__Username` y `Seed__Password`. Las categorías no vienen sembradas: se crean por la API.
+El usuario semilla sale de `Seed__Username` y `Seed__Password`. Las categorías no vienen sembradas: se crean por la API (pasos 3 y 4 del arranque rápido).
+Con `$TOKEN` del login:
 
 ```bash
-# 1. Login: guarda el token en una variable (requiere python3 solo para extraerlo; también sirve copiarlo a mano)
-TOKEN=$(curl -s -X POST http://localhost:5099/Auth/login -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$Seed__Username\",\"password\":\"$Seed__Password\"}" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
-
-# 2. Categorías
-curl -X POST http://localhost:5099/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"SERVIDORES","description":"Equipos físicos"}'
-
-curl -X POST http://localhost:5099/Category -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"CLOUD","description":"Servicios en la nube"}'
-
-# 3. Un producto
-curl -X POST http://localhost:5099/Product/single -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+curl -X POST http://localhost:8080/Product/single -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"Servidor Dell R750","categoryId":1,"unitPrice":4500.50,"unitsInStock":10}'
 ```
 
@@ -179,7 +199,7 @@ botón **Authorize**, pegar el token (sin la palabra `Bearer`) y probar los dem�
 ### Listado: `GET /Products`
 
 | Parámetro | Por defecto | Notas |
-|---|---|---|
+|---|---|
 | `page` | 1 | Mínimo 1 |
 | `pageSize` | 20 | Entre 1 y 100 |
 | `search` | | El nombre contiene el texto (sin distinguir mayúsculas) |
@@ -190,7 +210,7 @@ botón **Authorize**, pegar el token (sin la palabra `Bearer`) y probar los dem�
 El orden es fijo, por `ProductId`: así la paginación es determinista (sin un orden estable, `Skip/Take` puede repetir u omitir filas entre páginas).
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" 'http://localhost:5099/Products?search=servidor&categoryId=1&discontinued=false&minPrice=3000&page=1&pageSize=10'
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/Products?search=servidor&categoryId=1&discontinued=false&minPrice=3000&page=1&pageSize=10'
 ```
 
 ```json
@@ -282,7 +302,7 @@ services:
 
 Con eso, `GET /Products/{id}` dos veces seguidas deja **un solo** `SELECT` del producto en el log (la segunda sale de la caché).
 
-### Pruebas
+## Pruebas
 
 ```bash
 dotnet test PruebaTecnica.sln                                          # todo (unitarias + integración)
@@ -292,7 +312,7 @@ dotnet test PruebaTecnica.sln --filter "FullyQualifiedName!~Integration"  # solo
 
 **Las de integración necesitan Docker en marcha** (Testcontainers descarga `mysql:8.0` la primera vez y arranca un contenedor en un puerto
 aleatorio; no usa el MySQL del `docker-compose` ni ninguna otra base). Sin Docker no se pueden ejecutar (la inicialización de la fixture no logra arrancar el contenedor).
-La suite completa (113 pruebas) tarda unos 13 segundos en una máquina local con la imagen ya descargada; buena parte es arrancar el contenedor y la API.
+La suite completa (113 pruebas) tardó 18 segundos de reloj desde un clon limpio, incluyendo restaurar y compilar, y unos 13 con la solución ya compilada (medido el 10/12/2026 en un Mac con Apple M2 Pro, con la imagen de MySQL ya descargada); en el runner de GitHub Actions, 27 segundos. Buena parte es arrancar el contenedor y la API.
 
 **Unitarias (77, `Services/`, `Security/`, `Caching/`):** xUnit + Moq sobre los servicios de Application, sin base de datos. Casos felices y errores
 (duplicado, categoría inexistente, no encontrado, paginación y filtros, login y hash), la generación de la carga masiva (cantidad exacta, solo las dos
@@ -324,25 +344,26 @@ prueba que espera a que las 10 peticiones hayan comprobado "¿ya existe?" antes 
 el rendimiento y la concurrencia real con varias instancias de la API (la caché es por instancia); MySQL distinto de 8.0; ejecución con Docker Compose y HTTPS (la API de las pruebas
 corre en memoria con `TestServer`, no por red); y la configuración de producción (las pruebas usan `Development`).
 
+## Integración continua
+
+`.github/workflows/ci.yml` se ejecuta en cada push y pull request sobre `main`: instala el SDK fijado en
+`global.json`, restaura, verifica `dotnet format --verify-no-changes`, compila tratando las advertencias como
+errores, corre las pruebas (las de integración arrancan un MySQL con Docker, que ya trae `ubuntu-latest`), valida el
+`docker-compose.yml` (`docker compose config -q` con los valores de `.env.example`) y construye la imagen Docker de la API.
+Un segundo job, `frontend`, corre **en paralelo**: instala Node según `frontend/.nvmrc` (con caché de npm), `npm ci`, `npm run lint`,
+`npm run build` y construye la imagen Docker del frontend. No usa secretos. El frontend no tiene pruebas automáticas, así que el job
+no tiene paso de pruebas.
+
 ## Frontend (React)
 
 SPA en `frontend/`: React con JavaScript (sin TypeScript), Vite, React Router y Axios. No hay librerías de formularios, de estado ni de componentes visuales.
 Tiene login, protección de rutas, el listado de productos con filtros y paginación, y los formularios de crear y editar. No hay botón de borrar en la interfaz (el enunciado pide crear y editar; el borrado existe en la API: `DELETE /Products/{id}`).
 
-**Requisitos para el modo desarrollo:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up -d mysql api`, puerto 8080). Con `docker compose up --build` completo no hace falta Node: ver [Frontend en Docker](#frontend-en-docker).
+**Cómo ejecutarlo:** con `docker compose up --build` (en el puerto 3000, sin Node) o en modo desarrollo con `npm run dev`
+(ver [Alternativa: el frontend en modo desarrollo](#alternativa-el-frontend-en-modo-desarrollo-npm-run-dev)). Otros comandos, dentro de `frontend/`:
+`npm run lint` (oxlint, el linter que trae la plantilla de Vite) y `npm run build` (genera `dist/`). Se inicia sesión con el usuario semilla de `Seed__Username` / `Seed__Password`.
 
-```bash
-cd frontend
-cp .env.example .env     # opcional: solo si la API no está en http://localhost:8080
-npm ci                   # instala exactamente lo que fija package-lock.json
-npm run dev              # http://localhost:5173
-```
-
-Otros comandos: `npm run lint` (oxlint, el linter que trae la plantilla de Vite) y `npm run build` (genera `dist/`).
-Inicie sesión con el usuario semilla definido en `Seed__Username` / `Seed__Password` de su `.env` de la API.
-Abra la app en `http://localhost:5173` (no en `127.0.0.1`): ese es el origen que la API permite (ver CORS).
-
-**Variable `VITE_API_URL`:** dirección base de la API. Si no se define, se usa `http://localhost:8080`. Vite la incorpora al compilar,
+**Variable `VITE_API_URL`:** dirección base de la API. Si no se define, se usa `http://localhost:8080` (para otra dirección en modo desarrollo: `cp frontend/.env.example frontend/.env` y editarla). Vite la incorpora al compilar,
 así que no es un secreto (todo lo que empieza por `VITE_` queda visible en el código que baja al navegador).
 
 ### Listado de productos
@@ -427,19 +448,15 @@ No se usa `AllowAnyOrigin`. Para otro origen, por variable de entorno: `Cors__Al
 | Guard de rutas (el enunciado lo llama AuthGuard) | `ProtectedRoute`: sin token redirige a `/login`; con token renderiza la ruta hija (`Outlet`) | `components/ProtectedRoute.jsx` |
 | Enrutamiento modular | Todas las rutas en un archivo con React Router; las privadas cuelgan de `ProtectedRoute` | `routes/AppRoutes.jsx` |
 | Estado global de la sesión | Context API: `AuthProvider` y hook `useAuth()` | `context/AuthContext.jsx` |
-
 | Listado de productos con paginación | Tabla; Anterior/Siguiente, "Página X de Y", total y tamaño de página; consulta con `useEffect` | `pages/ProductsPage.jsx`, `components/Pagination.jsx`, `components/ProductTable.jsx` |
 | Filtros y búsqueda por nombre | Formulario controlado (texto, categoría, estado, rango de precios) con validación de precios; los parámetros vacíos se omiten al llamar a la API | `components/ProductFilters.jsx`, `services/productService.js` |
 | Categorías para el filtro | `GET /Category` al abrir la página | `services/categoryService.js` |
-
 | Formularios con validaciones (Reactive Forms en Angular) | Formulario controlado con validación manual (función pura `validateProduct`); errores por campo al salir del campo o al enviar | `components/ProductForm.jsx`, `validation/productValidation.js` |
 | Crear producto | `POST /Product/single` desde `/products/new` | `pages/ProductFormPage.jsx`, `services/productService.js` |
 | Editar producto | `GET /Products/{id}` para precargar y `PUT /Products/{id}` para guardar, desde `/products/:id/edit` | `pages/ProductFormPage.jsx` |
 | Errores de la API en el formulario | El 400 de validación se muestra bajo cada campo; los demás errores, como mensaje general | `validation/serverErrors.js` |
 
 ## Decisiones arquitectónicas
-
-Se actualiza en cada bloque.
 
 | Decisión | Alternativa descartada | Por qué |
 |---|---|---|
@@ -455,10 +472,10 @@ Se actualiza en cada bloque.
 | Capas Domain / Application / Infrastructure / Api, DTOs y mapeo explícito | AutoMapper, entidades expuestas | Menos magia que explicar; las entidades nunca salen de la API. |
 | Esquema por Fluent API, una clase `IEntityTypeConfiguration` por entidad | Atributos (`[MaxLength]`, etc.) en las entidades | Domain queda sin referencias a EF; todo el detalle de la base vive en Infrastructure. |
 | Migraciones aplicadas al arrancar la API (`Database.Migrate`) | Ejecutar `dotnet ef database update` a mano | Quien clone el repo solo levanta MySQL y ejecuta la API. En producción multi-instancia convendría un paso de despliegue aparte (ver escalado). |
-| Datos semilla (usuario) fuera de la migración | `HasData` en migraciones | El usuario se crea al arrancar si no existe, con credenciales de configuración; una migración dejaría la contraseña (aunque sea su hash) en el repositorio. Llega en el bloque 5. |
+| Datos semilla (usuario) fuera de la migración | `HasData` en migraciones | El usuario se crea al arrancar si no existe, con credenciales de configuración; una migración dejaría la contraseña (aunque sea su hash) en el repositorio. |
 | FK `Products → Categories` con `Restrict` | `Cascade` | Borrar una categoría no debe borrar sus productos en silencio. |
 | Índices en `Products(CategoryId)` y `Products(ProductName)`; únicos en `CategoryName` y `Username` | Sin índices | Cubren el filtro por categoría y la búsqueda por nombre; los únicos garantizan integridad en la base. |
-| `dotnet-ef` como herramienta local con versión fijada (8.0.34) | Herramienta global | La global del equipo es la 10; la local queda versionada con el repo. |
+| `dotnet-ef` como herramienta local con versión fijada (8.0.34) | Herramienta global | La versión queda versionada con el repo y no depende de lo que tenga instalado cada equipo. |
 | Puerto 3307 en el host | 3306 | Evita choque con un MySQL local. |
 | Servicios con las reglas en Application; repositorios (interfaz en Application, EF en Infrastructure) que llaman a `SaveChanges` | Controllers hablando con el `DbContext` | Las reglas (duplicado, categoría existente) se prueban con Moq sin base de datos; los controllers quedan delgados y sin tipos de Domain. |
 | Excepciones de aplicación (`NotFound`, `Conflict`, `Validation`) traducidas a 404/409/400 por un `IExceptionHandler` | `try/catch` en cada controller; códigos de estado devueltos por los servicios | Un único punto de traducción, mismas respuestas `ProblemDetails` siempre y un 500 genérico sin stack trace. |
@@ -479,11 +496,10 @@ Se actualiza en cada bloque.
 | `depends_on` con `condition: service_healthy` | Solo `depends_on`, o reintentos en el código | La API migra la base al arrancar: sin MySQL listo fallaría y se reiniciaría. `service_started` no basta, porque MySQL tarda en aceptar conexiones. |
 | El compose define `ASPNETCORE_ENVIRONMENT=Development` | `Production` | Solo para que Swagger esté disponible al probar; está documentado como configuración de demostración. |
 | CI en GitHub Actions: restore, format, build sin advertencias, test y docker build | Solo build y test | Cada push se valida solo; el formato y las advertencias fallan el CI en vez de acumularse. |
-| Application define `ICacheService` e `ITokenService`; Infrastructure las implementa | Usar `IMemoryCache` / JWT directo en servicios | Application no depende de tecnología concreta; se puede cambiar la caché sin tocar la lógica. |
 | Caché solo del detalle (`product:{id}`), TTL 5 min absoluto, tope de 10.000 entradas, invalidación en `PUT` y `DELETE` | Cachear también el listado; TTL deslizante; sin tope | El detalle es una clave simple y fácil de invalidar; el listado tiene demasiadas combinaciones. El tope evita crecer sin control y el TTL absoluto acota cuánto dura un dato viejo. |
 | `ICacheService.GetOrCreateAsync(clave, fábrica, ttl)` que no guarda `null`; `RemoveAsync` | Usar `IMemoryCache.GetOrCreateAsync` directo | Un 404 no debe quedar en caché; con la interfaz propia el servicio no conoce `IMemoryCache` y el paso a Redis solo cambia la implementación. |
 | Sin bloqueo anti-estampida | `SemaphoreSlim` por clave | Complica el código para evitar, como mucho, una consulta repetida; se documenta como limitación. |
-| `Microsoft.EntityFrameworkCore.Database.Command` en `Warning` por defecto | Dejar el log por defecto (Information) | Sin esto cada consulta SQL salía en el log en uso normal. Se activa solo cuando se quiere ver el SQL, con una variable de entorno (ver más abajo). |
+| `Microsoft.EntityFrameworkCore.Database.Command` en `Warning` por defecto | Dejar el log por defecto (Information) | Sin esto cada consulta SQL salía en el log en uso normal. Se activa solo cuando se quiere ver el SQL, con una variable de entorno (ver «Ver el SQL que ejecuta EF»). |
 | Frontend en JavaScript (no TypeScript) | TypeScript | Es lo que pide el enunciado y reduce piezas que explicar. |
 | Estado de sesión con Context API; sin Redux/Zustand | Librería de estado | Solo hay un dato global (el token); `useState` + Context alcanza. |
 | Formularios controlados con validación manual | React Hook Form, Formik | Pocos campos y reglas simples; se ve cada línea de la validación. |
@@ -534,7 +550,7 @@ flujo, en lugar de insertarlos fila a fila con `INSERT`. Por eso es tan rápido,
 
 ### Rendimiento (referencia)
 
-Medido en un Mac con Apple M2 Pro (10 núcleos, 16 GB), Docker Desktop (8 GB, 10 CPU), API y MySQL 8.0 en contenedores,
+Medido el 9 de diciembre de 2026 en un Mac con Apple M2 Pro (10 núcleos, 16 GB), Docker Desktop (8 GB, 10 CPU), API y MySQL 8.0 en contenedores,
 peticiones con `curl` desde el mismo equipo. Son números de referencia de esta máquina, no una garantía. Tiempos de
 tres peticiones seguidas (la primera suele ser la más lenta).
 
