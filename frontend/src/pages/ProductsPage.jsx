@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import Pagination from '../components/Pagination';
 import ProductFilters from '../components/ProductFilters';
 import ProductTable from '../components/ProductTable';
@@ -16,6 +16,10 @@ const ERROR_MESSAGES = {
 export default function ProductsPage() {
   const { logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  // Mensaje de éxito que deja el formulario al guardar (llega en el estado de navegación del router).
+  const [successMessage, setSuccessMessage] = useState(location.state?.message ?? null);
 
   // Filtros YA APLICADOS (los que se enviaron con "Buscar"); los que se están escribiendo viven en ProductFilters.
   const [filters, setFilters] = useState(EMPTY_FILTERS);
@@ -29,6 +33,15 @@ export default function ProductsPage() {
 
   const [categories, setCategories] = useState([]);
   const [categoriesError, setCategoriesError] = useState(false);
+
+  // Al llegar con un mensaje: se borra del historial (si no, reaparecería al recargar la página)
+  // y se oculta solo a los 4 segundos. La función de limpieza cancela el temporizador al salir.
+  useEffect(() => {
+    if (!successMessage) return undefined;
+    navigate(location.pathname, { replace: true, state: null });
+    const timer = setTimeout(() => setSuccessMessage(null), 4000);
+    return () => clearTimeout(timer);
+  }, [successMessage, navigate, location.pathname]);
 
   // Las categorías se piden una sola vez, al montar la página ([] = sin dependencias).
   useEffect(() => {
@@ -102,10 +115,21 @@ export default function ProductsPage() {
     <main className="page">
       <header className="page-header">
         <h1>Productos</h1>
-        <button type="button" className="button secondary" onClick={handleLogout}>
-          Cerrar sesión
-        </button>
+        <div className="header-actions">
+          <Link to="/products/new" className="button link-button">
+            Nuevo producto
+          </Link>
+          <button type="button" className="button secondary" onClick={handleLogout}>
+            Cerrar sesión
+          </button>
+        </div>
       </header>
+
+      {successMessage && (
+        <p className="success" role="status">
+          {successMessage}
+        </p>
+      )}
 
       <ProductFilters
         categories={categories}

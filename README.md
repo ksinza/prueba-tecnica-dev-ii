@@ -277,7 +277,7 @@ tamaño y vencimiento por TTL). El writer real contra MySQL se prueba con la int
 ## Frontend (React)
 
 SPA en `frontend/`: React con JavaScript (sin TypeScript), Vite, React Router y Axios. No hay librerías de formularios, de estado ni de componentes visuales.
-Por ahora tiene login, protección de rutas y el listado de productos (solo lectura); los formularios de crear y editar llegan en el siguiente bloque.
+Tiene login, protección de rutas, el listado de productos con filtros y paginación, y los formularios de crear y editar. No hay botón de borrar en la interfaz (el enunciado pide crear y editar; el borrado existe en la API: `DELETE /Products/{id}`).
 
 **Requisitos:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up --build`, puerto 8080).
 
@@ -311,6 +311,34 @@ Página `/products` (`pages/ProductsPage.jsx`), alimentada por `GET /Products` y
 - **Respuestas atrasadas ("ignore"):** si se cambia de página o de filtro antes de que llegue la respuesta anterior, hay dos peticiones en vuelo y no se garantiza que lleguen en orden;
   si la vieja llegara última, pisaría a la nueva con datos obsoletos (condición de carrera). La función de limpieza del efecto marca esa ejecución con `ignore = true` y su respuesta se descarta.
 
+### Rutas
+
+| Ruta | Pública | Qué muestra |
+|---|---|---|
+| `/login` | Sí | Formulario de inicio de sesión |
+| `/products` | No (guard) | Listado con filtros y paginación; botón "Nuevo producto" y enlace "Editar" por fila |
+| `/products/new` | No (guard) | Formulario para crear |
+| `/products/:id/edit` | No (guard) | El mismo formulario, precargado, para editar |
+
+`/` y cualquier ruta desconocida llevan a `/products`.
+
+### Formularios de producto (crear y editar)
+
+- **Un solo formulario para los dos casos.** `pages/ProductFormPage.jsx` mira la ruta (`useParams`): sin `:id` es crear (`POST /Product/single`), con `:id` es editar (carga `GET /Products/{id}` y guarda con `PUT /Products/{id}`).
+  `components/ProductForm.jsx` no sabe en cuál está: recibe los valores iniciales, las categorías y una función `onSubmit`.
+- **Formulario controlado:** un `useState` con un objeto con todos los campos y un `handleChange` que usa el atributo `name` del input (en el checkbox lee `checked`).
+- **Validación manual en una función pura** (`validation/productValidation.js`): `validateProduct(valores)` devuelve `{ campo: mensaje }`. Los límites salen de las DataAnnotations de la API,
+  para que cliente y servidor coincidan: nombre obligatorio y hasta 100 caracteres; categoría obligatoria; cantidad por unidad hasta 50; precio entre 0 y 99.999.999,99 (acepta punto o coma y se
+  normaliza a punto antes de enviar); stock, en pedido y reorden enteros entre 0 y 2.147.483.647. Los números empiezan en `0` (la API toma 0 si no vienen) y no pueden quedar vacíos.
+  El listado reutiliza la misma validación para sus filtros de precio.
+- **Cuándo se muestran los errores:** al salir de un campo (estado `touched`) o tras intentar enviar. Los errores del cliente no son un estado: se calculan en cada render a partir de los valores.
+  Cada input tiene su `label` asociado (`htmlFor`/`id`) y su mensaje bajo el campo. El botón se deshabilita y dice "Guardando..." mientras se guarda (evita el doble envío).
+- **Errores del servidor** (`validation/serverErrors.js`): si la API responde 400 con el formato de validación de ASP.NET (`errors`), cada mensaje se muestra bajo su campo
+  (las claves llegan como `Name` o `$.unitsInStock`; se normalizan a los nombres del formulario). Cualquier otro error muestra el `detail` (o el `title`) del ProblemDetails como mensaje general.
+  Sin conexión: mensaje general y el formulario conserva lo escrito. Limitación: los mensajes de validación de ASP.NET llegan en inglés y se muestran tal cual (el cliente se adelanta con sus mensajes en español, así que solo se ven si el servidor rechaza algo que el cliente dejó pasar).
+- **Edición:** muestra "Cargando...", "Producto no encontrado." con enlace de vuelta (404 o un id que no es un número) y un error de conexión con botón "Reintentar". La carga usa un `useEffect` con la bandera `ignore`, como el listado.
+- **Mensaje de éxito:** al guardar se navega a `/products` con `navigate('/products', { state: { message } })`. El listado lo lee de `useLocation().state`, lo muestra 4 segundos y lo borra del historial para que no reaparezca al recargar.
+
 ### CORS
 
 El navegador bloquea las llamadas de una página a otro origen (aquí `localhost:5173` → `localhost:8080`) salvo que la API lo autorice.
@@ -334,7 +362,10 @@ No se usa `AllowAnyOrigin`. Para otro origen, por variable de entorno: `Cors__Al
 | Filtros y búsqueda por nombre | Formulario controlado (texto, categoría, estado, rango de precios) con validación de precios; los parámetros vacíos se omiten al llamar a la API | `components/ProductFilters.jsx`, `services/productService.js` |
 | Categorías para el filtro | `GET /Category` al abrir la página | `services/categoryService.js` |
 
-_(Los formularios de crear y editar, el detalle y el borrado se agregan en los siguientes bloques.)_
+| Formularios con validaciones (Reactive Forms en Angular) | Formulario controlado con validación manual (función pura `validateProduct`); errores por campo al salir del campo o al enviar | `components/ProductForm.jsx`, `validation/productValidation.js` |
+| Crear producto | `POST /Product/single` desde `/products/new` | `pages/ProductFormPage.jsx`, `services/productService.js` |
+| Editar producto | `GET /Products/{id}` para precargar y `PUT /Products/{id}` para guardar, desde `/products/:id/edit` | `pages/ProductFormPage.jsx` |
+| Errores de la API en el formulario | El 400 de validación se muestra bajo cada campo; los demás errores, como mensaje general | `validation/serverErrors.js` |
 
 ## Decisiones arquitectónicas
 
@@ -390,6 +421,11 @@ Se actualiza en cada bloque.
 | `ignore` en la limpieza del `useEffect` | Cancelar con `AbortController`; librería de datos (React Query) | Es el patrón de la documentación de React, no agrega dependencias y resuelve el problema (respuestas que llegan fuera de orden). La petición vieja se completa, pero su resultado se descarta. |
 | `GET /Category` (`[{ id, name }]`, sin foto ni descripción, sin paginación) | Pedir las categorías a otro endpoint o dejarlas fijas en el front | El filtro del listado y el formulario necesitan las categorías reales; la proyección evita traer la foto (un blob) de cada una. |
 | La tabla y la paginación siguen visibles (atenuadas) mientras carga | Reemplazarlas por "Cargando..." | Los controles no parpadean y, al estar deshabilitados, no se lanzan dos consultas con un doble clic. |
+| Un solo formulario (`ProductForm`) y una sola página (`ProductFormPage`) para crear y editar | Dos formularios casi idénticos | Los campos y las reglas son los mismos; lo único que cambia es de dónde salen los valores iniciales y qué llamada se hace al guardar, y eso lo decide la página. |
+| Validación en funciones puras (`validateProduct`, `validateDecimal`, `validateInteger`) con los límites de las DataAnnotations | Validar dentro de cada componente; librería de validación | Se explican línea por línea, se reutilizan (el listado valida precios con la misma función) y cliente y servidor rechazan lo mismo. El servidor sigue siendo quien decide: el cliente solo evita viajes inútiles. |
+| Los errores 400 de ASP.NET se mapean a los campos del formulario | Mostrar solo un mensaje general | El usuario ve exactamente qué campo falló. Las claves (`Name`, `$.unitsInStock`) se normalizan a los nombres de los campos. |
+| Mensaje de éxito en el estado de navegación del router (`navigate(..., { state })`) | Contexto global de notificaciones; librería de toasts; parámetro en la URL | No agrega dependencias ni estado global; vive solo en esa navegación y se borra del historial al leerlo. |
+| Decimal como texto con punto o coma, normalizado antes de enviar | `<input type="number">` | `type="number"` depende del idioma del navegador y oculta lo escrito inválido; con texto se controla el mensaje y se acepta la coma. |
 | Una sola instancia de Axios con interceptores | `fetch` en cada componente | El token y el manejo del 401 se escriben una vez en lugar de repetirse. |
 | CORS con política explícita y orígenes por configuración | `AllowAnyOrigin`; proxy de Vite | Con `AllowAnyOrigin` cualquier sitio podría llamar a la API desde un navegador con un token robado; el origen permitido cambia por entorno sin recompilar. |
 | JWT en `localStorage` | Cookie `HttpOnly` | **Es lo que pide el enunciado, pero es vulnerable a XSS:** cualquier script inyectado en la página puede leer el token. Se mitiga en parte porque React escapa lo que dibuja y no se usa `dangerouslySetInnerHTML`; en un sistema real sería preferible una cookie `HttpOnly` con protección CSRF. |

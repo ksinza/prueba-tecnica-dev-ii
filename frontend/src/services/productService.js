@@ -10,3 +10,20 @@ export async function getProducts(params) {
   const response = await api.get('/Products', { params: cleanParams });
   return response.data; // { items, page, pageSize, totalCount, totalPages }
 }
+
+// GET /Products/{id}: detalle (con la categoría). Si no existe, Axios lanza un error con response.status 404.
+export async function getProduct(id) {
+  const response = await api.get(`/Products/${id}`);
+  return response.data;
+}
+
+// POST /Product/single: crea un producto (la ruta /Product sin "single" es la carga masiva).
+export async function createProduct(payload) {
+  const response = await api.post('/Product/single', payload);
+  return response.data;
+}
+
+// PUT /Products/{id}: actualiza. La API responde 204 sin cuerpo.
+export async function updateProduct(id, payload) {
+  await api.put(`/Products/${id}`, payload);
+}

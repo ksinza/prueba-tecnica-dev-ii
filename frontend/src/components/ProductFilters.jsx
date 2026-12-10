@@ -1,13 +1,11 @@
 import { useState } from 'react';
 import { EMPTY_FILTERS } from '../constants/products';
+import { normalizeDecimal, validateDecimal } from '../validation/productValidation';
 
-// Un precio es válido si está vacío (sin filtro) o es un número no negativo.
+// Los precios del filtro usan la misma validación que el formulario de producto (src/validation).
+// Aquí un precio vacío es válido: significa "sin filtro".
 function validatePrice(value) {
-  if (value === '') return null;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return 'Ingrese un número válido.';
-  if (number < 0) return 'No puede ser negativo.';
-  return null;
+  return value.trim() === '' ? null : validateDecimal(value);
 }
 
 function validate({ minPrice, maxPrice }) {
@@ -16,8 +14,10 @@ function validate({ minPrice, maxPrice }) {
   const maxError = validatePrice(maxPrice);
   if (minError) errors.minPrice = minError;
   if (maxError) errors.maxPrice = maxError;
-  if (!minError && !maxError && minPrice !== '' && maxPrice !== '' && Number(minPrice) > Number(maxPrice)) {
-    errors.minPrice = 'El mínimo no puede ser mayor que el máximo.';
+  if (!minError && !maxError && minPrice.trim() !== '' && maxPrice.trim() !== '') {
+    if (Number(normalizeDecimal(minPrice)) > Number(normalizeDecimal(maxPrice))) {
+      errors.minPrice = 'El mínimo no puede ser mayor que el máximo.';
+    }
   }
   return errors;
 }
@@ -39,7 +39,13 @@ export default function ProductFilters({ categories, categoriesError, onSearch, 
     const validationErrors = validate(form);
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return; // no se llama a la API con precios inválidos
-    onSearch({ ...form, search: form.search.trim() });
+    // Los precios se envían con punto decimal aunque se hayan escrito con coma.
+    onSearch({
+      ...form,
+      search: form.search.trim(),
+      minPrice: normalizeDecimal(form.minPrice),
+      maxPrice: normalizeDecimal(form.maxPrice),
+    });
   }
 
   function handleClear() {
