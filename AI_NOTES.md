@@ -222,3 +222,4 @@ API en contenedor con 100.000 productos cargados con `POST /Product` (`inserted:
 
 - **No comprobado:** la condición de carrera en sí (no se provocó una respuesta vieja que llegue después de la nueva; solo se razonó y se vieron las ejecuciones dobles de `StrictMode`); el aspecto en pantallas pequeñas; las capturas se tomaron solo en la sesión de la primera verificación y el resto de pasos se leyeron del DOM con scripts, no a ojo. Los pasos se hicieron escribiendo en los inputs con el setter nativo y disparando eventos desde JavaScript, no con teclado y ratón reales (el login sí se hizo con clics reales).
 - Observación: el origen `localhost:5173` guarda claves de otros proyectos (`jwt_token`, `devframes-*`) que no son de esta app; no se tocaron.
+- CI del bloque 8B: push `fe7d5d8..60cbcc1`; ejecución 48623284591 del workflow `CI`: **success** en 1 min 17 s (el CI solo construye la parte .NET; el frontend se verificó localmente con lint y build).
