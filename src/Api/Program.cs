@@ -105,3 +105,7 @@ app.UseAuthorization();  // ...y luego aplica las políticas
 app.MapControllers();
 
 app.Run();
+
+// Necesario para que las pruebas de integración (WebApplicationFactory<Program>) puedan referenciar la clase Program,
+// que con instrucciones de nivel superior es interna. No cambia el comportamiento de la API.
+public partial class Program;

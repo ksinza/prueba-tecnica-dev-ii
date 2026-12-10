@@ -18,7 +18,7 @@ src/
   Application/               DTOs, interfaces (servicios, repositorios, caché, tokens), servicios, mapeo explícito.
   Infrastructure/            EF Core + MySQL, carga masiva, caché en memoria, JWT, hash de contraseñas.
   Api/                       Controllers, Program.cs, Swagger.
-tests/PruebaTecnica.Tests/   xUnit (+ Moq e integración con Testcontainers en bloques posteriores).
+tests/PruebaTecnica.Tests/   xUnit: pruebas unitarias (Moq) y de integración (Testcontainers + WebApplicationFactory), en `Integration/`.
 ```
 
 Dependencias entre capas: `Api → Application`, `Api → Infrastructure` (solo para registrar servicios en
@@ -86,7 +86,8 @@ Si falta `ConnectionStrings__Default` o `Jwt__Key`, la API no arranca y lo dice.
 
 `.github/workflows/ci.yml` se ejecuta en cada push y pull request sobre `main`: instala el SDK fijado en
 `global.json`, restaura, verifica `dotnet format --verify-no-changes`, compila tratando las advertencias como
-errores, corre las pruebas y construye la imagen Docker de la API. No usa secretos.
+errores, corre las pruebas (las de integración arrancan un MySQL con Docker, que ya trae `ubuntu-latest`) y construye la
+imagen Docker de la API. No usa secretos. El frontend todavía no tiene un job de CI.
 
 ### Migraciones (herramienta `dotnet-ef` local)
 
@@ -262,17 +263,47 @@ services:
 
 Con eso, `GET /Products/{id}` dos veces seguidas deja **un solo** `SELECT` del producto en el log (la segunda sale de la caché).
 
-### Pruebas unitarias
+### Pruebas
 
 ```bash
-dotnet test PruebaTecnica.sln
+dotnet test PruebaTecnica.sln                                          # todo (unitarias + integración)
+dotnet test PruebaTecnica.sln --filter "FullyQualifiedName~Integration"   # solo integración
+dotnet test PruebaTecnica.sln --filter "FullyQualifiedName!~Integration"  # solo unitarias
 ```
 
-xUnit + Moq sobre los servicios de Application (casos felices y errores: duplicado, categoría inexistente,
-no encontrado, paginación y filtros, login y hash, y la generación de la carga masiva: cantidad exacta, solo las dos
-categorías, valores dentro de rango, categoría faltante y validación de `count`), el listado de categorías, y la caché: fallo y acierto, invalidación
-en `PUT` y `DELETE`, que un 404 no se guarda, y la implementación real sobre `IMemoryCache` (valor guardado, límite de
-tamaño y vencimiento por TTL). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
+**Las de integración necesitan Docker en marcha** (Testcontainers descarga `mysql:8.0` la primera vez y arranca un contenedor en un puerto
+aleatorio; no usa el MySQL del `docker-compose` ni ninguna otra base). Sin Docker no se pueden ejecutar (la inicialización de la fixture no logra arrancar el contenedor).
+La suite completa (113 pruebas) tarda unos 13 segundos en una máquina local con la imagen ya descargada; buena parte es arrancar el contenedor y la API.
+
+**Unitarias (77, `Services/`, `Security/`, `Caching/`):** xUnit + Moq sobre los servicios de Application, sin base de datos. Casos felices y errores
+(duplicado, categoría inexistente, no encontrado, paginación y filtros, login y hash), la generación de la carga masiva (cantidad exacta, solo las dos
+categorías, valores dentro de rango, categoría faltante, validación de `count`), el listado de categorías y la caché (fallo y acierto, invalidación en
+`PUT` y `DELETE`, un 404 no se guarda, y la implementación real sobre `IMemoryCache`: valor guardado, límite de tamaño y vencimiento por TTL).
+
+**Integración (36, `Integration/`):** la API real (`WebApplicationFactory<Program>`, con toda su pipeline: JwtBearer, CORS, manejo de errores, EF y la
+caché) contra un MySQL 8.0 real en un contenedor (`--local-infile=1`). No se mockea la base ni JwtBearer; los tokens se firman con la misma clave configurada.
+
+| Clase | Qué comprueba |
+|---|---|
+| `SecurityIntegrationTests` | Sin token: 401 en los 8 endpoints protegidos; firma o cuerpo manipulado: 401; vencido hace solo 1 minuto: 401 (demuestra `ClockSkew` en cero); firmado con otra clave o con otra audiencia: 401; token válido: 200; el token del login funciona; contraseña mala y usuario inexistente dan el mismo 401 con el mismo cuerpo |
+| `CategoryRaceIntegrationTests` | 10 `POST /Category` con el mismo nombre a la vez: un 201, nueve 409 y una sola fila. Hay dos pruebas (ver más abajo): la natural y la que **fuerza** la carrera para que el error 1062 del índice único ocurra siempre |
+| `BulkLoadIntegrationTests` | `POST /Product` con `count=1000`: 201, 1000 filas, solo en SERVIDORES y CLOUD; sin categorías o con solo una: 400 y cero filas. **Rollback:** el writer real con una secuencia que falla a mitad de la segunda tanda (tras 60.000 filas, lotes de 50.000) deja **0 filas**; una prueba de control confirma que sin fallo sí inserta las 60.000 |
+| `ProductFlowIntegrationTests` | Crear, detalle, actualizar, detalle, borrar, detalle 404 contra MySQL, preguntando a la `IMemoryCache` de la API si la clave `product:{id}` está o no (invalidación en `PUT` y `DELETE`, y que crear o un 404 no la llenan); categoría inexistente, id inexistente y cuerpo inválido |
+| `ProductListingIntegrationTests` | Siete productos conocidos: paginación (`totalCount`, `totalPages`, última página y página vacía), búsqueda sin distinguir mayúsculas, categoría, rango de precio (límites incluidos), estado, filtros combinados, sin resultados y `minPrice` mayor que `maxPrice` |
+
+**Aislamiento:** hay UN contenedor y UNA API para toda la colección (`[CollectionDefinition]` + `ICollectionFixture`), y xUnit ejecuta las clases de esa colección una
+tras otra. Cada prueba empieza con `Products` y `Categories` vacías (`DELETE` en su inicialización; `Users` no se toca porque el usuario semilla se crea una sola vez al arrancar la API).
+La configuración se sobrescribe con `UseSetting` (cadena de conexión, `Jwt__Key`, usuario semilla), que gana a las variables de entorno del desarrollador, y una guardia aborta
+antes de borrar nada si la API no usa la base del contenedor.
+
+**Se comprobó que pueden fallar** (sabotaje temporal, ya revertido): confirmar por lote en el writer hace fallar la prueba de rollback (`Expected: 0, Actual: 50000`); quitar la conversión del
+error 1062 a 409 hace fallar la prueba de carrera forzada (`201, 500 ×9`). Eso reveló que la prueba natural de 10 peticiones, ejecutada con la app ya "caliente", **seguía pasando
+sin la conversión** (las 9 respuestas 409 salían de la comprobación previa, no del índice único): por eso existe la versión forzada, que envuelve el repositorio real con un decorador de
+prueba que espera a que las 10 peticiones hayan comprobado "¿ya existe?" antes de dejar insertar a ninguna.
+
+**Qué NO cubren:** el frontend (no hay pruebas de React); la carga masiva de 100.000 o 1.000.000 de filas (se midió a mano, ver "Rendimiento"; en pruebas son 1.000 y 60.000);
+el rendimiento y la concurrencia real con varias instancias de la API (la caché es por instancia); MySQL distinto de 8.0; ejecución con Docker Compose y HTTPS (la API de las pruebas
+corre en memoria con `TestServer`, no por red); y la configuración de producción (las pruebas usan `Development`).
 
 ## Frontend (React)
 
@@ -426,6 +457,11 @@ Se actualiza en cada bloque.
 | Los errores 400 de ASP.NET se mapean a los campos del formulario | Mostrar solo un mensaje general | El usuario ve exactamente qué campo falló. Las claves (`Name`, `$.unitsInStock`) se normalizan a los nombres de los campos. |
 | Mensaje de éxito en el estado de navegación del router (`navigate(..., { state })`) | Contexto global de notificaciones; librería de toasts; parámetro en la URL | No agrega dependencias ni estado global; vive solo en esa navegación y se borra del historial al leerlo. |
 | Decimal como texto con punto o coma, normalizado antes de enviar | `<input type="number">` | `type="number"` depende del idioma del navegador y oculta lo escrito inválido; con texto se controla el mensaje y se acepta la coma. |
+| Pruebas de integración con MySQL 8.0 real en un contenedor (Testcontainers) | Proveedor `InMemory` o SQLite de EF Core | InMemory y SQLite no implementan lo que se quiere probar: el índice único y su error 1062, las transacciones y el rollback, `MySqlBulkCopy` con `local_infile`, la colación (mayúsculas/minúsculas en la búsqueda) y las migraciones reales. Una prueba que pasa contra otra base no demuestra nada sobre MySQL. |
+| Un solo contenedor y una sola API compartidos por toda la colección | Un contenedor por clase o por prueba | Arrancar MySQL y la API tarda segundos: repetirlo por prueba (36 veces) multiplicaría la duración por mucho. Compartirlo exige que las pruebas no se ejecuten en paralelo entre sí (misma colección de xUnit) y que cada una limpie lo suyo. |
+| Limpieza con `DELETE FROM` en la inicialización de cada prueba, sin librerías | Respawn u otra librería de limpieza; recrear la base | Son dos tablas: dos sentencias bastan y se leen en una línea. No se agrega una dependencia para eso. `Users` no se borra para conservar al usuario semilla. |
+| Carrera de categorías forzada con un decorador de prueba sobre el repositorio real | Confiar solo en N peticiones paralelas | Con 10 peticiones la carrera depende del tiempo: con la app caliente no ocurría y la prueba no detectaba el defecto. El decorador espera a que todas hayan comprobado "¿ya existe?" y así el error 1062 ocurre siempre. La base sigue siendo la real. |
+| Configuración de las pruebas con `UseSetting` más una guardia | Variables de entorno del proceso; editar `appsettings` | No toca archivos versionados, gana a las variables de entorno del desarrollador y la guardia evita que una prueba que borra filas apunte, por error, a la base de desarrollo. |
 | Una sola instancia de Axios con interceptores | `fetch` en cada componente | El token y el manejo del 401 se escriben una vez en lugar de repetirse. |
 | CORS con política explícita y orígenes por configuración | `AllowAnyOrigin`; proxy de Vite | Con `AllowAnyOrigin` cualquier sitio podría llamar a la API desde un navegador con un token robado; el origen permitido cambia por entorno sin recompilar. |
 | JWT en `localStorage` | Cookie `HttpOnly` | **Es lo que pide el enunciado, pero es vulnerable a XSS:** cualquier script inyectado en la página puede leer el token. Se mitiga en parte porque React escapa lo que dibuja y no se usa `dangerouslySetInnerHTML`; en un sistema real sería preferible una cookie `HttpOnly` con protección CSRF. |
@@ -439,7 +475,7 @@ flujo, en lugar de insertarlos fila a fila con `INSERT`. Por eso es tan rápido,
 - **Por qué viene apagado en MySQL 8:** con `LOCAL`, el servidor pide al cliente que le envíe datos de un archivo local.
   Un servidor malicioso (o una conexión interceptada) podría pedir archivos que el cliente nunca quiso enviar; es una
   vía conocida de lectura de archivos del cliente. Por seguridad el valor por defecto es `OFF`.
-- **Cómo se habilita:** en el servidor con `--local-infile=1` (ya está en el `docker-compose` y estará en Testcontainers) y
+- **Cómo se habilita:** en el servidor con `--local-infile=1` (ya está en el `docker-compose` y en el contenedor de las pruebas de integración) y
   **también** en el cliente con `AllowLoadLocalInfile=true` en la cadena de conexión. Sin cualquiera de los dos falla con
   `Loading local data is disabled; this must be enabled on both the client and server sides`.
 - **Implicación de seguridad:** solo debe usarse en una conexión hacia un servidor de confianza, como aquí (la API habla con
