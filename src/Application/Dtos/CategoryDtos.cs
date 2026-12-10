@@ -21,6 +21,13 @@ public class CategoryResponse
     public string? Description { get; set; }
 }
 
+// Elemento de la lista GET /Category: solo lo necesario para llenar un select (sin foto ni descripción).
+public class CategoryListItem
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+}
+
 // Categoría tal como aparece dentro del detalle de un producto.
 public class CategoryDetail
 {

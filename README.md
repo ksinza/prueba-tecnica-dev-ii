@@ -119,6 +119,7 @@ Los ejemplos de abajo usan `http://localhost:5099` (API con `dotnet run --urls h
 
 | Método y ruta | Qué hace | Bloque |
 |---|---|---|
+| `GET /Category` | Lista `[{ "id", "name" }]` ordenada por nombre, sin foto ni descripción y sin paginación (son pocas). **Existe para el formulario de productos y el filtro del listado que pide el enunciado**; es lo único fuera de los endpoints literales del enunciado | 8B |
 | `POST /Category` | Crea una categoría (se crean "SERVIDORES" y "CLOUD"). 201 con el cuerpo (sin `Location`: no hay `GET /Category/{id}`); nombre duplicado: 409 | 3 |
 | `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (opcional; 100000 por defecto; de 1 a 1000000), genera productos aleatorios y los inserta. 201 con `{ inserted, elapsedMilliseconds }`; faltan categorías o `count` fuera de rango: 400 | 4 |
 | `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 | 3 |
@@ -269,14 +270,14 @@ dotnet test PruebaTecnica.sln
 
 xUnit + Moq sobre los servicios de Application (casos felices y errores: duplicado, categoría inexistente,
 no encontrado, paginación y filtros, login y hash, y la generación de la carga masiva: cantidad exacta, solo las dos
-categorías, valores dentro de rango, categoría faltante y validación de `count`), y la caché: fallo y acierto, invalidación
+categorías, valores dentro de rango, categoría faltante y validación de `count`), el listado de categorías, y la caché: fallo y acierto, invalidación
 en `PUT` y `DELETE`, que un 404 no se guarda, y la implementación real sobre `IMemoryCache` (valor guardado, límite de
 tamaño y vencimiento por TTL). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
 
 ## Frontend (React)
 
 SPA en `frontend/`: React con JavaScript (sin TypeScript), Vite, React Router y Axios. No hay librerías de formularios, de estado ni de componentes visuales.
-Por ahora tiene login, protección de rutas y una página de productos mínima; el listado y los formularios llegan en los siguientes bloques.
+Por ahora tiene login, protección de rutas y el listado de productos (solo lectura); los formularios de crear y editar llegan en el siguiente bloque.
 
 **Requisitos:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up --build`, puerto 8080).
 
@@ -293,6 +294,22 @@ Abra la app en `http://localhost:5173` (no en `127.0.0.1`): ese es el origen que
 
 **Variable `VITE_API_URL`:** dirección base de la API. Si no se define, se usa `http://localhost:8080`. Vite la incorpora al compilar,
 así que no es un secreto (todo lo que empieza por `VITE_` queda visible en el código que baja al navegador).
+
+### Listado de productos
+
+Página `/products` (`pages/ProductsPage.jsx`), alimentada por `GET /Products` y `GET /Category`:
+
+- **Tabla** con id, nombre, categoría, precio, stock y estado (Activo o Descontinuado).
+- **Filtros** en un formulario: búsqueda por nombre, categoría (select con "Todas" y las de `GET /Category`), estado (Todos, Activos, Descontinuados) y precio mínimo y máximo.
+  Se aplican **al pulsar "Buscar"** (no hay debounce: no se consulta en cada tecla). "Limpiar" vacía el formulario y recarga sin filtros.
+  Los precios se validan antes de llamar a la API: número no negativo y mínimo no mayor que el máximo.
+- **Paginación:** Anterior y Siguiente (deshabilitados en los extremos y mientras se carga), "Página X de Y", total de resultados y tamaño de página (10, 20 o 50).
+  Cambiar un filtro o el tamaño vuelve a la página 1.
+- **Estados:** cargando; error con botón "Reintentar" (distingue "no se pudo conectar" —no hubo respuesta— de "el servidor respondió con un error"); y "Sin resultados".
+- **Estado en React:** los filtros ya aplicados, la página y el tamaño viven en `ProductsPage`; lo que se está escribiendo en el formulario vive en `ProductFilters`
+  (estado local). Un `useEffect` con esas tres cosas como dependencias pide los productos cada vez que cambian.
+- **Respuestas atrasadas ("ignore"):** si se cambia de página o de filtro antes de que llegue la respuesta anterior, hay dos peticiones en vuelo y no se garantiza que lleguen en orden;
+  si la vieja llegara última, pisaría a la nueva con datos obsoletos (condición de carrera). La función de limpieza del efecto marca esa ejecución con `ignore = true` y su respuesta se descarta.
 
 ### CORS
 
@@ -313,7 +330,11 @@ No se usa `AllowAnyOrigin`. Para otro origen, por variable de entorno: `Cors__Al
 | Enrutamiento modular | Todas las rutas en un archivo con React Router; las privadas cuelgan de `ProtectedRoute` | `routes/AppRoutes.jsx` |
 | Estado global de la sesión | Context API: `AuthProvider` y hook `useAuth()` | `context/AuthContext.jsx` |
 
-_(Las filas del listado, los formularios y el resto se agregan en los siguientes bloques.)_
+| Listado de productos con paginación | Tabla; Anterior/Siguiente, "Página X de Y", total y tamaño de página; consulta con `useEffect` | `pages/ProductsPage.jsx`, `components/Pagination.jsx`, `components/ProductTable.jsx` |
+| Filtros y búsqueda por nombre | Formulario controlado (texto, categoría, estado, rango de precios) con validación de precios; los parámetros vacíos se omiten al llamar a la API | `components/ProductFilters.jsx`, `services/productService.js` |
+| Categorías para el filtro | `GET /Category` al abrir la página | `services/categoryService.js` |
+
+_(Los formularios de crear y editar, el detalle y el borrado se agregan en los siguientes bloques.)_
 
 ## Decisiones arquitectónicas
 
@@ -365,6 +386,10 @@ Se actualiza en cada bloque.
 | Frontend en JavaScript (no TypeScript) | TypeScript | Es lo que pide el enunciado y reduce piezas que explicar. |
 | Estado de sesión con Context API; sin Redux/Zustand | Librería de estado | Solo hay un dato global (el token); `useState` + Context alcanza. |
 | Formularios controlados con validación manual | React Hook Form, Formik | Pocos campos y reglas simples; se ve cada línea de la validación. |
+| Filtros que se aplican al pulsar "Buscar" | Consultar en cada tecla (con debounce) | Más simple de explicar y de depurar, y evita decenas de consultas `LIKE '%texto%'` mientras se escribe. |
+| `ignore` en la limpieza del `useEffect` | Cancelar con `AbortController`; librería de datos (React Query) | Es el patrón de la documentación de React, no agrega dependencias y resuelve el problema (respuestas que llegan fuera de orden). La petición vieja se completa, pero su resultado se descarta. |
+| `GET /Category` (`[{ id, name }]`, sin foto ni descripción, sin paginación) | Pedir las categorías a otro endpoint o dejarlas fijas en el front | El filtro del listado y el formulario necesitan las categorías reales; la proyección evita traer la foto (un blob) de cada una. |
+| La tabla y la paginación siguen visibles (atenuadas) mientras carga | Reemplazarlas por "Cargando..." | Los controles no parpadean y, al estar deshabilitados, no se lanzan dos consultas con un doble clic. |
 | Una sola instancia de Axios con interceptores | `fetch` en cada componente | El token y el manejo del 401 se escriben una vez en lugar de repetirse. |
 | CORS con política explícita y orígenes por configuración | `AllowAnyOrigin`; proxy de Vite | Con `AllowAnyOrigin` cualquier sitio podría llamar a la API desde un navegador con un token robado; el origen permitido cambia por entorno sin recompilar. |
 | JWT en `localStorage` | Cookie `HttpOnly` | **Es lo que pide el enunciado, pero es vulnerable a XSS:** cualquier script inyectado en la página puede leer el token. Se mitiga en parte porque React escapa lo que dibuja y no se usa `dangerouslySetInnerHTML`; en un sistema real sería preferible una cookie `HttpOnly` con protección CSRF. |

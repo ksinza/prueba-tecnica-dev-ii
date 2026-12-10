@@ -19,4 +19,6 @@ public class CategoryService(ICategoryRepository categories) : ICategoryService
         var saved = await categories.AddAsync(category);
         return saved.ToResponse();
     }
+
+    public Task<IReadOnlyList<CategoryListItem>> ListAsync() => categories.ListAsync();
 }

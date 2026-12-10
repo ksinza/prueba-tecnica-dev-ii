@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MySqlConnector;
+using PruebaTecnica.Application.Dtos;
 using PruebaTecnica.Application.Exceptions;
 using PruebaTecnica.Application.Interfaces;
 using PruebaTecnica.Domain.Entities;
@@ -24,6 +25,13 @@ public class CategoryRepository(AppDbContext db) : ICategoryRepository
 
         return found.ToDictionary(c => c.CategoryName, c => c.CategoryId, StringComparer.OrdinalIgnoreCase);
     }
+
+    public async Task<IReadOnlyList<CategoryListItem>> ListAsync() =>
+        await db.Categories
+            .AsNoTracking()
+            .OrderBy(c => c.CategoryName)
+            .Select(c => new CategoryListItem { Id = c.CategoryId, Name = c.CategoryName })
+            .ToListAsync();
 
     public async Task<Category> AddAsync(Category category)
     {

@@ -15,6 +15,32 @@ public class CategoryServiceTests
     public CategoryServiceTests() => _service = new CategoryService(_repo.Object);
 
     [Fact]
+    public async Task List_ReturnsWhatTheRepositoryProvides_WithoutTouchingOtherMethods()
+    {
+        var items = new List<CategoryListItem>
+        {
+            new() { Id = 2, Name = "CLOUD" },
+            new() { Id = 1, Name = "SERVIDORES" }
+        };
+        _repo.Setup(r => r.ListAsync()).ReturnsAsync(items);
+
+        var result = await _service.ListAsync();
+
+        Assert.Equal(["CLOUD", "SERVIDORES"], result.Select(c => c.Name)); // el orden que da el repositorio se conserva
+        Assert.Equal(2, result[0].Id);
+        _repo.Verify(r => r.ListAsync(), Times.Once);
+        _repo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task List_WithNoCategories_ReturnsEmptyList()
+    {
+        _repo.Setup(r => r.ListAsync()).ReturnsAsync([]);
+
+        Assert.Empty(await _service.ListAsync());
+    }
+
+    [Fact]
     public async Task Create_NewCategory_SavesAndReturnsResponse()
     {
         _repo.Setup(r => r.ExistsByNameAsync("SERVIDORES")).ReturnsAsync(false);

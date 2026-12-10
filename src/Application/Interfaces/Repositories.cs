@@ -10,6 +10,9 @@ public interface ICategoryRepository
     Task<bool> ExistsByNameAsync(string name);
     Task<Category> AddAsync(Category category);
 
+    // Todas las categorías ordenadas por nombre, solo id y nombre (la proyección evita traer la foto).
+    Task<IReadOnlyList<CategoryListItem>> ListAsync();
+
     // Nombre de categoría -> id, solo para los nombres que existen (sin distinguir mayúsculas).
     Task<IReadOnlyDictionary<string, int>> GetIdsByNamesAsync(IEnumerable<string> names);
 }

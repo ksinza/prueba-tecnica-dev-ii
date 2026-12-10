@@ -5,6 +5,7 @@ namespace PruebaTecnica.Application.Interfaces;
 public interface ICategoryService
 {
     Task<CategoryResponse> CreateAsync(CreateCategoryRequest request);
+    Task<IReadOnlyList<CategoryListItem>> ListAsync();
 }
 
 public interface IProductService

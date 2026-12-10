@@ -8,6 +8,11 @@ namespace PruebaTecnica.Api.Controllers;
 [Route("Category")]
 public class CategoryController(ICategoryService categories) : ControllerBase
 {
+    // Existe para el formulario de productos y el filtro del listado. Sin paginación: son pocas categorías.
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<CategoryListItem>>> List() =>
+        Ok(await categories.ListAsync());
+
     [HttpPost]
     [ProducesResponseType(typeof(CategoryResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
