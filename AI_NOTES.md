@@ -189,3 +189,4 @@ API en contenedor con 100.000 productos cargados con `POST /Product` (`inserted:
 - Estado final de la base de desarrollo: 99.999 productos (se borró el 65536) y las dos categorías; el producto 75537 quedó editado.
 - `dotnet build -p:TreatWarningsAsErrors=true`: 0 advertencias; `dotnet test`: 75 pruebas, 0 fallos (3 ejecuciones seguidas); `dotnet format --verify-no-changes`: 0.
 - No verificado: el comportamiento con varias instancias de la API (cada una con su caché); la limitación de la carrera (dos fallos simultáneos) solo está razonada y documentada, no medida.
+- CI del bloque 6: push `ee30e80..203d2e8`; ejecución 48616661605 del workflow `CI` en GitHub Actions: **success** en 1 min 54 s (restore, format, build con advertencias como error, test y docker build en verde). Sin fallos que corregir.
