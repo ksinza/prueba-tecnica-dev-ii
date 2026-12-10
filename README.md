@@ -123,9 +123,9 @@ Los ejemplos de abajo usan `http://localhost:5099` (API con `dotnet run --urls h
 | `POST /Product` | **Carga masiva**: recibe `{ "count": N }` (opcional; 100000 por defecto; de 1 a 1000000), genera productos aleatorios y los inserta. 201 con `{ inserted, elapsedMilliseconds }`; faltan categorías o `count` fuera de rango: 400 | 4 |
 | `POST /Product/single` | Crea un producto (lo usa el formulario del frontend). 201; categoría inexistente: 400 | 3 |
 | `GET /Products` | Listado paginado con filtros y búsqueda por nombre | 3 |
-| `GET /Products/{id}` | Detalle con la categoría y su foto en base64. No existe: 404 | 3 |
-| `PUT /Products/{id}` | Actualiza. 204; no existe: 404; categoría inexistente: 400 | 3 |
-| `DELETE /Products/{id}` | Borra. 204; no existe: 404 | 3 |
+| `GET /Products/{id}` | Detalle con la categoría y su foto en base64 (cacheado 5 min, ver "Caché"). No existe: 404 | 3 y 6 |
+| `PUT /Products/{id}` | Actualiza e invalida la caché de ese producto. 204; no existe: 404; categoría inexistente: 400 | 3 y 6 |
+| `DELETE /Products/{id}` | Borra e invalida la caché de ese producto. 204; no existe: 404 | 3 y 6 |
 | `POST /Auth/login` | Recibe `{ username, password }` y responde `{ token, expiresAt }`. Credenciales inválidas: 401 | 5 |
 
 ### Flujo de arranque: login, categorías y un producto
@@ -205,6 +205,32 @@ curl -X POST http://localhost:8080/Product -H "Authorization: Bearer $TOKEN" \
   cargas masivas de InnoDB, que reserva rangos de ids por adelantado. No afecta a nada.
 - Se ejecuta dentro de la petición, sin cola ni segundo plano: con 100.000 filas dura menos de un segundo.
 
+### Caché
+
+Estrategia de caché del detalle de producto, con `IMemoryCache` detrás de `ICacheService` (interfaz en Application,
+implementación en Infrastructure).
+
+| Aspecto | Qué se hace |
+|---|---|
+| Qué se cachea | **Solo** `GET /Products/{id}`: el DTO de detalle completo (con la foto de la categoría en base64), bajo la clave `product:{id}` |
+| TTL | 5 minutos, expiración **absoluta** (leer el dato no la prolonga) |
+| Límite | 10.000 entradas (`SizeLimit`, cada entrada cuenta 1): con 100.000+ productos consultados la caché no crece sin control. Al llegar al tope, las entradas nuevas no se guardan hasta que haya espacio por expiración o limpieza |
+| Invalidación | `PUT` y `DELETE /Products/{id}` eliminan la clave de ese producto después de guardar el cambio |
+| Lo que no la toca | `POST /Product/single` y la carga masiva `POST /Product` no leen ni escriben la caché |
+| "No encontrado" | Un 404 **no** se guarda: si el producto se crea después, la siguiente lectura lo encuentra |
+| Configuración | Sección `Cache` de `appsettings.json` (`ProductDetailTtlMinutes: 5`, `MaxEntries: 10000`); si falta, esos mismos valores |
+
+**Por qué no se cachea el listado (`GET /Products`):** hay demasiadas combinaciones de página, tamaño, búsqueda y
+filtros (cada una sería una clave distinta con pocas repeticiones) y cualquier `PUT`, `DELETE` o alta cambiaría el
+resultado de muchas de ellas: invalidarlas bien sería frágil. Además esa consulta ya usa índices y proyección
+directa (medida en el apartado de rendimiento).
+
+**Limitación aceptada:** si dos peticiones fallan en la caché a la vez para el mismo producto, las dos consultan la base y
+la última en terminar deja su valor. No hay bloqueos a propósito: el costo es una consulta repetida, y evitarlo exigiría
+sincronización que complica el código. Otras consecuencias que conviene conocer: una petición que lee justo antes de
+un `PUT` puede guardar el valor viejo un instante después de la invalidación (el TTL de 5 minutos acota el efecto), y
+si alguien cambia la base por fuera de la API (SQL directo, `TRUNCATE`) la caché no se entera hasta que expire.
+
 ### Errores
 
 Todos los errores salen como `ProblemDetails` (`application/problem+json`):
@@ -221,6 +247,20 @@ Todos los errores salen como `ProblemDetails` (`application/problem+json`):
 { "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title": "Recurso no encontrado", "status": 404, "detail": "No existe el producto 999." }
 ```
 
+### Ver el SQL que ejecuta EF (para comprobar la caché)
+
+Por defecto el log no muestra las consultas SQL. Para verlas, con Docker Compose basta una variable de entorno en el
+servicio `api` (por ejemplo en un archivo de override propio, sin tocar el del repositorio):
+
+```yaml
+services:
+  api:
+    environment:
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+```
+
+Con eso, `GET /Products/{id}` dos veces seguidas deja **un solo** `SELECT` del producto en el log (la segunda sale de la caché).
+
 ### Pruebas unitarias
 
 ```bash
@@ -229,7 +269,9 @@ dotnet test PruebaTecnica.sln
 
 xUnit + Moq sobre los servicios de Application (casos felices y errores: duplicado, categoría inexistente,
 no encontrado, paginación y filtros, login y hash, y la generación de la carga masiva: cantidad exacta, solo las dos
-categorías, valores dentro de rango, categoría faltante y validación de `count`). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
+categorías, valores dentro de rango, categoría faltante y validación de `count`), y la caché: fallo y acierto, invalidación
+en `PUT` y `DELETE`, que un 404 no se guarda, y la implementación real sobre `IMemoryCache` (valor guardado, límite de
+tamaño y vencimiento por TTL). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
 
 ## Decisiones arquitectónicas
 
@@ -274,6 +316,10 @@ Se actualiza en cada bloque.
 | El compose define `ASPNETCORE_ENVIRONMENT=Development` | `Production` | Solo para que Swagger esté disponible al probar; está documentado como configuración de demostración. |
 | CI en GitHub Actions: restore, format, build sin advertencias, test y docker build | Solo build y test | Cada push se valida solo; el formato y las advertencias fallan el CI en vez de acumularse. |
 | Application define `ICacheService` e `ITokenService`; Infrastructure las implementa | Usar `IMemoryCache` / JWT directo en servicios | Application no depende de tecnología concreta; se puede cambiar la caché sin tocar la lógica. |
+| Caché solo del detalle (`product:{id}`), TTL 5 min absoluto, tope de 10.000 entradas, invalidación en `PUT` y `DELETE` | Cachear también el listado; TTL deslizante; sin tope | El detalle es una clave simple y fácil de invalidar; el listado tiene demasiadas combinaciones. El tope evita crecer sin control y el TTL absoluto acota cuánto dura un dato viejo. |
+| `ICacheService.GetOrCreateAsync(clave, fábrica, ttl)` que no guarda `null`; `RemoveAsync` | Usar `IMemoryCache.GetOrCreateAsync` directo | Un 404 no debe quedar en caché; con la interfaz propia el servicio no conoce `IMemoryCache` y el paso a Redis solo cambia la implementación. |
+| Sin bloqueo anti-estampida | `SemaphoreSlim` por clave | Complica el código para evitar, como mucho, una consulta repetida; se documenta como limitación. |
+| `Microsoft.EntityFrameworkCore.Database.Command` en `Warning` por defecto | Dejar el log por defecto (Information) | Sin esto cada consulta SQL salía en el log en uso normal. Se activa solo cuando se quiere ver el SQL, con una variable de entorno (ver más abajo). |
 
 ### Carga masiva y `local_infile`
 
@@ -344,7 +390,7 @@ y a mayor escala se pasaría a `FULLTEXT`.
 ## Escalado horizontal en la nube
 
 - **API sin estado:** la autenticación es JWT, no hay sesión en servidor; se pueden poner N réplicas detrás de un balanceador.
-- **Caché:** `IMemoryCache` es por instancia; a escala se reemplaza por una caché distribuida (por ejemplo Redis) implementando `ICacheService` de otra forma. Es solo una idea: no se implementa aquí ni va en el compose.
+- **Caché:** `IMemoryCache` vive dentro del proceso: **cada instancia de la API tiene la suya**. Con varias instancias, un producto actualizado en una (que invalida su propia caché) se vería con el dato viejo en las otras hasta que expire el TTL de 5 minutos. En la nube se sustituye por una caché distribuida compartida (por ejemplo Redis) escribiendo otra implementación de `ICacheService`: el servicio de productos no cambia. Es solo una idea: no se implementa aquí ni va en el compose.
 - **Base de datos:** réplicas de lectura para `GET /Products`; escritura en la instancia principal.
 - **Carga masiva por cola (idea, no implementada):** hoy `POST /Product` inserta dentro de la petición, lo que funciona hasta el millón de filas (~6 s). A mayor escala, o con muchas cargas simultáneas, la petición respondería `202 Accepted` con un id de trabajo, un mensaje iría a una cola (RabbitMQ, SQS, Azure Service Bus) y un worker distinto la procesaría y dejaría consultar su estado. Así la API no se bloquea ni compite por la base con el tráfico normal.
 

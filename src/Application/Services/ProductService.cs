@@ -1,3 +1,4 @@
+using PruebaTecnica.Application.Caching;
 using PruebaTecnica.Application.Dtos;
 using PruebaTecnica.Application.Exceptions;
 using PruebaTecnica.Application.Interfaces;
@@ -5,7 +6,11 @@ using PruebaTecnica.Application.Mappings;
 
 namespace PruebaTecnica.Application.Services;
 
-public class ProductService(IProductRepository products, ICategoryRepository categories) : IProductService
+public class ProductService(
+    IProductRepository products,
+    ICategoryRepository categories,
+    ICacheService cache,
+    CacheOptions cacheOptions) : IProductService
 {
     public async Task<PagedResult<ProductListItem>> SearchAsync(ProductQuery query)
     {
@@ -26,12 +31,10 @@ public class ProductService(IProductRepository products, ICategoryRepository cat
         };
     }
 
-    public async Task<ProductDetail> GetByIdAsync(int id)
-    {
-        var product = await products.GetWithCategoryAsync(id)
-            ?? throw new NotFoundException($"No existe el producto {id}.");
-        return product.ToDetail();
-    }
+    // El detalle es lo único que se cachea. Un "no encontrado" no se guarda (la fábrica devuelve null).
+    public async Task<ProductDetail> GetByIdAsync(int id) =>
+        await cache.GetOrCreateAsync(CacheKeys.Product(id), () => LoadDetailAsync(id), cacheOptions.ProductDetailTtl)
+        ?? throw new NotFoundException($"No existe el producto {id}.");
 
     public async Task<ProductDetail> CreateAsync(CreateProductRequest request)
     {
@@ -40,7 +43,9 @@ public class ProductService(IProductRepository products, ICategoryRepository cat
         var saved = await products.AddAsync(request.ToEntity());
 
         // Se vuelve a leer con la categoría para devolver el mismo DTO que el detalle.
-        return await GetByIdAsync(saved.ProductId);
+        // Lee directo del repositorio: crear un producto no toca la caché.
+        return await LoadDetailAsync(saved.ProductId)
+            ?? throw new NotFoundException($"No existe el producto {saved.ProductId}.");
     }
 
     public async Task UpdateAsync(int id, UpdateProductRequest request)
@@ -52,6 +57,7 @@ public class ProductService(IProductRepository products, ICategoryRepository cat
 
         request.ApplyTo(product);
         await products.UpdateAsync(product);
+        await cache.RemoveAsync(CacheKeys.Product(id)); // el detalle guardado ya es viejo
     }
 
     public async Task DeleteAsync(int id)
@@ -59,6 +65,13 @@ public class ProductService(IProductRepository products, ICategoryRepository cat
         var product = await products.GetForUpdateAsync(id)
             ?? throw new NotFoundException($"No existe el producto {id}.");
         await products.DeleteAsync(product);
+        await cache.RemoveAsync(CacheKeys.Product(id));
+    }
+
+    private async Task<ProductDetail?> LoadDetailAsync(int id)
+    {
+        var product = await products.GetWithCategoryAsync(id);
+        return product?.ToDetail();
     }
 
     private async Task EnsureCategoryExistsAsync(int categoryId)

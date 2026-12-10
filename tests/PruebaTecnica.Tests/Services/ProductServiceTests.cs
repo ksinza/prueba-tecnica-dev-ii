@@ -1,9 +1,12 @@
+using Microsoft.Extensions.Caching.Memory;
 using Moq;
+using PruebaTecnica.Application.Caching;
 using PruebaTecnica.Application.Dtos;
 using PruebaTecnica.Application.Exceptions;
 using PruebaTecnica.Application.Interfaces;
 using PruebaTecnica.Application.Services;
 using PruebaTecnica.Domain.Entities;
+using PruebaTecnica.Infrastructure.Caching;
 
 namespace PruebaTecnica.Tests.Services;
 
@@ -13,7 +16,12 @@ public class ProductServiceTests
     private readonly Mock<ICategoryRepository> _categories = new();
     private readonly ProductService _service;
 
-    public ProductServiceTests() => _service = new ProductService(_products.Object, _categories.Object);
+    // Con la caché real en memoria: estas pruebas no se ocupan de la caché, solo necesitan que exista.
+    public ProductServiceTests() => _service = new ProductService(
+        _products.Object,
+        _categories.Object,
+        new MemoryCacheService(new MemoryCache(new MemoryCacheOptions { SizeLimit = 100 })),
+        new CacheOptions());
 
     private static Product SampleProduct(int id = 1) => new()
     {
