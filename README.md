@@ -109,7 +109,7 @@ dotnet ef migrations add <Nombre> --project src/Infrastructure --startup-project
 `.env.example` trae valores de desarrollo obviamente falsos; los reales no se versionan (`.env` está en `.gitignore`).
 `Jwt:Issuer` y `Jwt:Audience` están en `appsettings.json`.
 
-🚧 Servicio de frontend en el compose (bloque del frontend).
+El frontend se ejecuta por separado con Node (ver la sección [Frontend](#frontend-react)); su servicio en el compose llega en un bloque posterior.
 
 ## Endpoints
 
@@ -273,6 +273,48 @@ categorías, valores dentro de rango, categoría faltante y validación de `coun
 en `PUT` y `DELETE`, que un 404 no se guarda, y la implementación real sobre `IMemoryCache` (valor guardado, límite de
 tamaño y vencimiento por TTL). El writer real contra MySQL se prueba con la integración con Testcontainers del bloque 7.
 
+## Frontend (React)
+
+SPA en `frontend/`: React con JavaScript (sin TypeScript), Vite, React Router y Axios. No hay librerías de formularios, de estado ni de componentes visuales.
+Por ahora tiene login, protección de rutas y una página de productos mínima; el listado y los formularios llegan en los siguientes bloques.
+
+**Requisitos:** Node 22 LTS (`frontend/.nvmrc`; con nvm: `nvm use`) y la API corriendo (por ejemplo con `docker compose up --build`, puerto 8080).
+
+```bash
+cd frontend
+cp .env.example .env     # opcional: solo si la API no está en http://localhost:8080
+npm ci                   # instala exactamente lo que fija package-lock.json
+npm run dev              # http://localhost:5173
+```
+
+Otros comandos: `npm run lint` (oxlint, el linter que trae la plantilla de Vite) y `npm run build` (genera `dist/`).
+Inicie sesión con el usuario semilla definido en `Seed__Username` / `Seed__Password` de su `.env` de la API.
+Abra la app en `http://localhost:5173` (no en `127.0.0.1`): ese es el origen que la API permite (ver CORS).
+
+**Variable `VITE_API_URL`:** dirección base de la API. Si no se define, se usa `http://localhost:8080`. Vite la incorpora al compilar,
+así que no es un secreto (todo lo que empieza por `VITE_` queda visible en el código que baja al navegador).
+
+### CORS
+
+El navegador bloquea las llamadas de una página a otro origen (aquí `localhost:5173` → `localhost:8080`) salvo que la API lo autorice.
+La API define una política explícita (`Frontend`) con los orígenes de la sección `Cors:AllowedOrigins` de la configuración
+(por defecto `http://localhost:5173`), solo las cabeceras `Authorization` y `Content-Type` y solo los métodos `GET`, `POST`, `PUT` y `DELETE`.
+No se usa `AllowAnyOrigin`. Para otro origen, por variable de entorno: `Cors__AllowedOrigins__0=https://mi-front.example.com` (y `__1`, `__2`... para más).
+`UseCors` va antes de `UseAuthentication`: la petición de preflight (`OPTIONS`) no lleva token y debe responderse sin autenticar.
+
+### Requerimiento del enunciado → implementación en React
+
+| Requerimiento | Implementación | Archivo |
+|---|---|---|
+| Login contra la API | Formulario controlado con validación por campo y estado de carga; `POST /Auth/login` | `pages/LoginPage.jsx`, `services/authService.js` |
+| Token guardado en `localStorage` | Clave `token`; se escribe al iniciar sesión, se lee al arrancar la app y se borra al cerrar sesión | `context/AuthContext.jsx` |
+| Interceptor de Axios | De petición: agrega `Authorization: Bearer <token>`. De respuesta: ante un 401 (salvo en el login) borra el token y lleva a `/login` | `services/api.js` |
+| Guard de rutas (el enunciado lo llama AuthGuard) | `ProtectedRoute`: sin token redirige a `/login`; con token renderiza la ruta hija (`Outlet`) | `components/ProtectedRoute.jsx` |
+| Enrutamiento modular | Todas las rutas en un archivo con React Router; las privadas cuelgan de `ProtectedRoute` | `routes/AppRoutes.jsx` |
+| Estado global de la sesión | Context API: `AuthProvider` y hook `useAuth()` | `context/AuthContext.jsx` |
+
+_(Las filas del listado, los formularios y el resto se agregan en los siguientes bloques.)_
+
 ## Decisiones arquitectónicas
 
 Se actualiza en cada bloque.
@@ -320,6 +362,13 @@ Se actualiza en cada bloque.
 | `ICacheService.GetOrCreateAsync(clave, fábrica, ttl)` que no guarda `null`; `RemoveAsync` | Usar `IMemoryCache.GetOrCreateAsync` directo | Un 404 no debe quedar en caché; con la interfaz propia el servicio no conoce `IMemoryCache` y el paso a Redis solo cambia la implementación. |
 | Sin bloqueo anti-estampida | `SemaphoreSlim` por clave | Complica el código para evitar, como mucho, una consulta repetida; se documenta como limitación. |
 | `Microsoft.EntityFrameworkCore.Database.Command` en `Warning` por defecto | Dejar el log por defecto (Information) | Sin esto cada consulta SQL salía en el log en uso normal. Se activa solo cuando se quiere ver el SQL, con una variable de entorno (ver más abajo). |
+| Frontend en JavaScript (no TypeScript) | TypeScript | Es lo que pide el enunciado y reduce piezas que explicar. |
+| Estado de sesión con Context API; sin Redux/Zustand | Librería de estado | Solo hay un dato global (el token); `useState` + Context alcanza. |
+| Formularios controlados con validación manual | React Hook Form, Formik | Pocos campos y reglas simples; se ve cada línea de la validación. |
+| Una sola instancia de Axios con interceptores | `fetch` en cada componente | El token y el manejo del 401 se escriben una vez en lugar de repetirse. |
+| CORS con política explícita y orígenes por configuración | `AllowAnyOrigin`; proxy de Vite | Con `AllowAnyOrigin` cualquier sitio podría llamar a la API desde un navegador con un token robado; el origen permitido cambia por entorno sin recompilar. |
+| JWT en `localStorage` | Cookie `HttpOnly` | **Es lo que pide el enunciado, pero es vulnerable a XSS:** cualquier script inyectado en la página puede leer el token. Se mitiga en parte porque React escapa lo que dibuja y no se usa `dangerouslySetInnerHTML`; en un sistema real sería preferible una cookie `HttpOnly` con protección CSRF. |
+| Lint con oxlint (el de la plantilla actual de Vite) | ESLint | Viene configurado en la plantilla; añadir ESLint sería una dependencia extra. |
 
 ### Carga masiva y `local_infile`
 
@@ -399,3 +448,4 @@ y a mayor escala se pasaría a `FULLTEXT`.
 - Rate limiter en el login (no se incluye por no estar en el alcance).
 - Igualar el tiempo de respuesta del login para usuarios inexistentes (calcular un hash de relleno).
 - Refresh tokens y roles, si el alcance crece.
+- Guardar el JWT en una cookie `HttpOnly` en lugar de `localStorage` (ver la decisión sobre XSS).

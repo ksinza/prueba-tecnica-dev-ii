@@ -47,6 +47,20 @@ builder.Services.AddAuthorization(options =>
     options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
 });
 
+// CORS: el navegador bloquea las llamadas de la SPA (otro origen) salvo que la API lo permita.
+// Política explícita: solo los orígenes listados en Cors:AllowedOrigins (por defecto el servidor de desarrollo de Vite).
+// Nunca AllowAnyOrigin. Para varios orígenes en variable de entorno: Cors__AllowedOrigins__0, Cors__AllowedOrigins__1...
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() is { Length: > 0 } configured
+    ? configured
+    : ["http://localhost:5173"];
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("Frontend", policy => policy
+        .WithOrigins(allowedOrigins)
+        .WithHeaders("Authorization", "Content-Type") // solo lo que usa la SPA
+        .WithMethods("GET", "POST", "PUT", "DELETE"));
+});
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
@@ -81,6 +95,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+// CORS antes de autenticar: la petición de preflight (OPTIONS) no lleva token y debe responderse aquí.
+app.UseCors("Frontend");
 
 app.UseAuthentication(); // primero identifica al usuario a partir del token...
 app.UseAuthorization();  // ...y luego aplica las políticas
