@@ -3,7 +3,7 @@
 [![CI](https://github.com/ksinza/prueba-tecnica-dev-ii/actions/workflows/ci.yml/badge.svg)](https://github.com/ksinza/prueba-tecnica-dev-ii/actions/workflows/ci.yml)
 
 Prueba técnica Desarrollador II — API REST (.NET 8 + MySQL 8) y SPA (React).
-Modelo tipo Northwind reducido a dos tablas de negocio: `Categories` y `Products` (más `Users`, solo para el login con JWT). El diagrama del enunciado tiene más entidades (proveedores, clientes, empleados, pedidos), pero los endpoints, el frontend y la carga masiva que se piden solo involucran productos y categorías; no se modelaron las demás para no agregar código sin función ni pruebas. La separación en capas permite sumarlas después sin tocar lo existente: entidad, configuración de EF, repositorio, servicio, controlador y una migración nueva.
+Modelo tipo Northwind reducido a dos tablas de negocio: `Categories` y `Products` (más `Users`, solo para el login con JWT). El diagrama del enunciado incluye otras seis entidades (`Suppliers`, `Customers`, `Employees`, `Orders`, `Order Details` y `Shippers`), pero los endpoints, el frontend y la carga masiva que se piden solo involucran productos y categorías, así que no se modelaron: serían tablas sin endpoint, sin pantalla y sin pruebas. La separación en capas permite sumarlas después sin tocar lo existente: entidad, configuración de EF, repositorio, servicio, controlador y una migración nueva.
 
 ## Arranque rápido
 
