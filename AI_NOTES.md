@@ -6,7 +6,7 @@ Este documento registra cómo se usó un asistente de IA (Claude Code) para cons
 
 **Cómo se trabajó:** por bloques, en este orden (1, 2, 3, 5, 4A, 4, 6, 8A, 8B, 8C, 7, 8D y 9; las secciones de §4 siguen ese orden). En cada bloque la IA implementaba, verificaba ejecutando (compilar, probar, `curl`, navegador, Docker), actualizaba el README y estas notas, hacía commit y push, miraba el resultado real del CI con `gh` y esperaba la aprobación del autor antes de seguir. Reglas fijas: todo lo que se escribe debe poder explicarse línea por línea, nada fuera de lo que pide el enunciado, y las credenciales reales (`.env`) no se leen.
 
-**Transcripción:** la sesión completa estará en `ai-session/`, revisada para quitar datos personales y secretos (la sube el autor al terminar). Las decisiones iniciales se debatieron en una sesión de planeación aparte, no publicada porque lleva contexto personal; aparecen cerradas en §1.
+**Transcripción:** la sesión está en `ai-session/transcripcion.md`, revisada para quitar datos personales y secretos. Está recortada: sin el razonamiento interno del modelo ni imágenes, y con los resultados largos de herramientas abreviados. Las decisiones iniciales se debatieron en una sesión de planeación aparte, no publicada porque lleva contexto personal; aparecen cerradas en §1.
 
 Secciones: §1 decisiones iniciales · §2 dónde ayudó la IA · §3 dónde se corrigió o ignoró · §4 qué se verificó corriendo (por bloque). Los «no verificado todavía» de los primeros bloques que cubrió después la integración con Testcontainers (bloque 7) están reunidos en la sección de ese bloque.
 
