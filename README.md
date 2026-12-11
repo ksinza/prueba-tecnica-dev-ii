@@ -607,3 +607,4 @@ y a mayor escala se pasaría a `FULLTEXT`.
 - Igualar el tiempo de respuesta del login para usuarios inexistentes (calcular un hash de relleno).
 - Refresh tokens y roles, si el alcance crece.
 - Guardar el JWT en una cookie `HttpOnly` en lugar de `localStorage` (ver la decisión sobre XSS).
+- Que el CI arranque el stack (`docker compose up`) y haga una llamada de salud a la API y al frontend antes de terminar. Hoy el CI compila, prueba, valida el estilo y construye las dos imágenes, pero no las ejecuta; el arranque completo se comprobó ejecutando este README desde un clon limpio.
