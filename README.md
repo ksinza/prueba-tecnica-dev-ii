@@ -85,7 +85,29 @@ docker-compose.yml           MySQL + API + frontend.
 AI_NOTES.md                  Cómo se trabajó con IA: decisiones, correcciones y qué se verificó.
 ```
 
-Dependencias entre capas: `Api → Application`, `Api → Infrastructure` (solo para registrar servicios en
+### Dependencias entre capas
+
+```
+                 Api
+         ┌────────┴─────────┐
+         │                  ┊
+         ▼                  ▼
+    Application ◄──── Infrastructure
+         │
+         ▼
+       Domain
+```
+
+La flecha punteada (`Api` → `Infrastructure`) existe solo para registrar los servicios al arrancar; el resto de `Api` usa únicamente `Application`.
+
+| Capa | Qué contiene | Regla |
+|---|---|---|
+| Domain | Entidades `Category`, `Product`, `User` | No depende de nada |
+| Application | Servicios, DTOs, mapeo manual, interfaces (`IProductRepository`, `IProductBulkWriter`) | No conoce EF ni MySQL |
+| Infrastructure | `DbContext`, repositorios, `MySqlBulkCopy`, JWT, PBKDF2, caché | Implementa las interfaces de `Application` |
+| Api | Controllers, `Program.cs`, autenticación, manejo de errores | Delgada: solo recibe y delega |
+
+En resumen: `Api → Application`, `Api → Infrastructure` (solo para registrar servicios en
 `Program.cs`), `Infrastructure → Application → Domain`. Application define las interfaces
 (`ICacheService`, `ITokenService`, `IProductBulkWriter`, repositorios) y Infrastructure las implementa;
 así Application no conoce EF, MySQL ni la caché concreta. Los controllers solo usan DTOs.
