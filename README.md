@@ -57,7 +57,7 @@ Después:
 | Escalado horizontal en la nube | [Escalado horizontal en la nube](#escalado-horizontal-en-la-nube) | Leer la sección: API sin estado, caché distribuida, réplicas de lectura y carga por cola (estas dos últimas, solo como idea) |
 | Dockerfile y docker-compose | `Dockerfile` (API), `frontend/Dockerfile` y `docker-compose.yml` (MySQL + API + frontend) | `docker compose up --build -d` y `docker compose ps`; `docker compose config -q` valida el archivo |
 | Integración continua | `.github/workflows/ci.yml`: jobs `api` y `frontend` en paralelo ([Integración continua](#integración-continua)) | Pestaña Actions del repositorio (o la insignia de arriba): los dos jobs en verde |
-| Pruebas unitarias y de integración | [Pruebas](#pruebas): `tests/PruebaTecnica.Tests` (77 unitarias y 36 de integración con un MySQL real en un contenedor) | `dotnet test PruebaTecnica.sln` (las de integración necesitan Docker) |
+| Pruebas unitarias y de integración | [Pruebas](#pruebas): `tests/PruebaTecnica.Tests` (79 unitarias y 36 de integración con un MySQL real en un contenedor) | `dotnet test PruebaTecnica.sln` (las de integración necesitan Docker) |
 | Endpoints: crear categorías, carga masiva, listar con paginación, filtros y búsqueda por nombre, detalle, actualizar y borrar | [Endpoints](#endpoints) | Swagger en http://localhost:8080/swagger o los `curl` de esa sección; todos exigen token salvo el login |
 | Carga de 100.000 productos | `POST /Product` (100.000 por defecto): `ProductBulkLoadService` y `MySqlProductBulkWriter` ([Carga masiva](#carga-masiva-post-product)) | El paso 5 del arranque rápido responde `{"inserted":100000,...}` (en la máquina de referencia, menos de un segundo) |
 | Productos asociados a las categorías SERVIDORES y CLOUD | La carga reparte al azar solo entre esas dos categorías (se buscan por nombre) y responde 400 si falta alguna | `docker compose exec mysql sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SELECT c.CategoryName, COUNT(*) FROM Products p JOIN Categories c ON c.CategoryId = p.CategoryId GROUP BY c.CategoryName"'` muestra solo SERVIDORES y CLOUD |
@@ -312,9 +312,9 @@ dotnet test PruebaTecnica.sln --filter "FullyQualifiedName!~Integration"  # solo
 
 **Las de integración necesitan Docker en marcha** (Testcontainers descarga `mysql:8.0` la primera vez y arranca un contenedor en un puerto
 aleatorio; no usa el MySQL del `docker-compose` ni ninguna otra base). Sin Docker no se pueden ejecutar (la inicialización de la fixture no logra arrancar el contenedor).
-La suite completa (113 pruebas) tardó 18 segundos de reloj desde un clon limpio, incluyendo restaurar y compilar, y unos 13 con la solución ya compilada (medido el 10/12/2026 en un Mac con Apple M2 Pro, con la imagen de MySQL ya descargada); en el runner de GitHub Actions, 27 segundos. Buena parte es arrancar el contenedor y la API.
+La suite completa (115 pruebas; los tiempos siguientes se midieron cuando eran 113) tardó 18 segundos de reloj desde un clon limpio, incluyendo restaurar y compilar, y unos 13 con la solución ya compilada (medido el 10/12/2026 en un Mac con Apple M2 Pro, con la imagen de MySQL ya descargada); en el runner de GitHub Actions, 27 segundos. Buena parte es arrancar el contenedor y la API.
 
-**Unitarias (77, `Services/`, `Security/`, `Caching/`):** xUnit + Moq sobre los servicios de Application, sin base de datos. Casos felices y errores
+**Unitarias (79, `Services/`, `Security/`, `Caching/`):** xUnit + Moq sobre los servicios de Application, sin base de datos. Casos felices y errores
 (duplicado, categoría inexistente, no encontrado, paginación y filtros, login y hash), la generación de la carga masiva (cantidad exacta, solo las dos
 categorías, valores dentro de rango, categoría faltante, validación de `count`), el listado de categorías y la caché (fallo y acierto, invalidación en
 `PUT` y `DELETE`, un 404 no se guarda, y la implementación real sobre `IMemoryCache`: valor guardado, límite de tamaño y vencimiento por TTL).
@@ -487,7 +487,7 @@ No se usa `AllowAnyOrigin`. Para otro origen, por variable de entorno: `Cors__Al
 | Clave JWT por variable de entorno (`Jwt__Key`, mínimo 32 caracteres), validada al arrancar | Clave en `appsettings.json` | Los secretos no se versionan; HS256 necesita al menos 256 bits, y fallar al arrancar con un mensaje claro es mejor que descubrirlo con el primer login. |
 | `ClockSkew = 0` | Los 5 minutos por defecto | Con la tolerancia por defecto un token vencido seguiría sirviendo 5 minutos más. Un solo servidor emite y valida, así que no hace falta. |
 | PBKDF2 nativo (`Rfc2898DeriveBytes.Pbkdf2`, SHA-256, 600.000 iteraciones, sal aleatoria de 16 bytes por usuario) con comparación en tiempo constante | Librería externa (BCrypt, Argon2); SHA-256 simple | Viene en .NET, sin dependencia nueva; la sal evita hashes iguales para claves iguales y las iteraciones encarecen la fuerza bruta. Se guarda `iteraciones.sal.hash` para poder subir las iteraciones en el futuro sin romper los usuarios existentes. |
-| Mismo mensaje 401 para usuario inexistente y contraseña incorrecta | Mensajes distintos | No permite averiguar qué usuarios existen. Limitación conocida: la respuesta de un usuario inexistente es más rápida (no calcula el hash), lo que en teoría deja una vía por tiempos. |
+| Mismo mensaje 401 para usuario inexistente y contraseña incorrecta | Mensajes distintos | No permite averiguar qué usuarios existen por el mensaje. Tampoco por el tiempo: con un usuario inexistente el login verifica la contraseña contra un **hash de relleno** (mismo formato y 600.000 iteraciones que los reales) antes de responder, así que las dos rutas cuestan lo mismo. Se prefirió al retardo aleatorio porque iguala el costo real en lugar de añadir ruido que se puede promediar. Si se cambian las iteraciones del hasher hay que regenerar el hash de relleno. La igualdad de tiempo no se prueba en el CI (sería frágil); se midió a mano (ver `AI_NOTES.md`). |
 | Usuario semilla creado al arrancar desde `Seed__Username` / `Seed__Password`, nunca en la migración | Usuario fijo en el código o en la migración | Las credenciales no quedan en el repositorio. Si ya existe no se toca; si faltan las variables no se crea y se avisa en el log. |
 | Política por defecto (`FallbackPolicy`: usuario autenticado) y `[AllowAnonymous]` solo en el login | `[Authorize]` en cada controller | Un endpoint nuevo queda protegido sin que nadie tenga que acordarse. |
 | `ITokenService` e `IPasswordHasher` en Application, implementadas en Infrastructure | Usar JWT y PBKDF2 directamente en el servicio | Application no depende de librerías de criptografía ni de JWT; el servicio de login se prueba con Moq. |
@@ -604,7 +604,7 @@ y a mayor escala se pasaría a `FULLTEXT`.
 ## Mejoras futuras
 
 - Rate limiter en el login (no se incluye por no estar en el alcance).
-- Igualar el tiempo de respuesta del login para usuarios inexistentes (calcular un hash de relleno).
+- ~~Igualar el tiempo de respuesta del login para usuarios inexistentes (calcular un hash de relleno).~~ **Aplicada en esta versión:** si el usuario no existe, el login calcula igualmente el hash de la contraseña recibida contra un hash de relleno, de modo que ambas rutas tardan lo mismo.
 - Refresh tokens y roles, si el alcance crece.
 - Guardar el JWT en una cookie `HttpOnly` en lugar de `localStorage` (ver la decisión sobre XSS).
 - Que el CI arranque el stack (`docker compose up`) y haga una llamada de salud a la API y al frontend antes de terminar. Hoy el CI compila, prueba, valida el estilo y construye las dos imágenes, pero no las ejecuta; el arranque completo se comprobó ejecutando este README desde un clon limpio.

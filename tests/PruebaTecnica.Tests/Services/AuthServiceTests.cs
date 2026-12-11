@@ -66,4 +66,42 @@ public class AuthServiceTests
 
         Assert.Equal(wrongPassword.Message, unknownUser.Message);
     }
+
+    // No se mide el tiempo (sería frágil en CI): se comprueba la causa, que con usuario inexistente también se calcule un hash.
+    [Fact]
+    public async Task Login_UnknownUser_StillVerifiesThePasswordAgainstAFillerHash_AndThrowsTheSameException()
+    {
+        _users.Setup(u => u.GetByUsernameAsync("admin")).ReturnsAsync(new User { UserId = 3, Username = "admin", PasswordHash = "hash" });
+        _users.Setup(u => u.GetByUsernameAsync("nadie")).ReturnsAsync((User?)null);
+        _hasher.Setup(h => h.Verify(It.IsAny<string>(), It.IsAny<string>())).Returns(false);
+
+        var wrongPassword = await Assert.ThrowsAsync<UnauthorizedException>(() => _service.LoginAsync(Request(pwd: "mala")));
+        _hasher.Invocations.Clear();
+        var unknownUser = await Assert.ThrowsAsync<UnauthorizedException>(() => _service.LoginAsync(Request(user: "nadie", pwd: "cualquiera")));
+
+        // Verify se llamó una vez, con la contraseña recibida y con un hash que no es el de ningún usuario ni está vacío...
+        var call = Assert.Single(_hasher.Invocations);
+        Assert.Equal("cualquiera", call.Arguments[0]);
+        var filler = Assert.IsType<string>(call.Arguments[1]);
+        Assert.NotEqual("hash", filler);
+        // ...con el mismo formato y costo que los reales: iteraciones.sal.hash con 600.000 iteraciones.
+        var parts = filler.Split('.');
+        Assert.Equal(3, parts.Length);
+        Assert.Equal("600000", parts[0]);
+        // Misma excepción y mismo mensaje que con contraseña incorrecta.
+        Assert.IsType<UnauthorizedException>(unknownUser);
+        Assert.Equal(wrongPassword.Message, unknownUser.Message);
+        _tokens.Verify(t => t.CreateToken(It.IsAny<int>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Login_UnknownUser_NeverIssuesATokenEvenIfTheFillerHashVerified()
+    {
+        _users.Setup(u => u.GetByUsernameAsync("nadie")).ReturnsAsync((User?)null);
+        _hasher.Setup(h => h.Verify(It.IsAny<string>(), It.IsAny<string>())).Returns(true);
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() => _service.LoginAsync(Request(user: "nadie")));
+
+        _tokens.Verify(t => t.CreateToken(It.IsAny<int>(), It.IsAny<string>()), Times.Never);
+    }
 }

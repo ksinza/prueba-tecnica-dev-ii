@@ -4,7 +4,7 @@
 
 Este documento registra cómo se usó un asistente de IA (Claude Code) para construir esta prueba técnica y qué se comprobó de verdad: las decisiones de partida, dónde ayudó la IA, dónde hubo que corregirla y, por bloque de trabajo, lo que se verificó corriendo, lo que falló y lo que **no** se pudo comprobar. Solo contiene hechos de la sesión; los fallos se dejan escritos.
 
-**Cómo se trabajó:** por bloques, en este orden (1, 2, 3, 5, 4A, 4, 6, 8A, 8B, 8C, 7, 8D y 9; las secciones de §4 siguen ese orden). En cada bloque la IA implementaba, verificaba ejecutando (compilar, probar, `curl`, navegador, Docker), actualizaba el README y estas notas, hacía commit y push, miraba el resultado real del CI con `gh` y esperaba la aprobación del autor antes de seguir. Reglas fijas: todo lo que se escribe debe poder explicarse línea por línea, nada fuera de lo que pide el enunciado, y las credenciales reales (`.env`) no se leen.
+**Cómo se trabajó:** por bloques, en este orden (1, 2, 3, 5, 4A, 4, 6, 8A, 8B, 8C, 7, 8D y 9, más una mejora posterior; las secciones de §4 siguen ese orden). En cada bloque la IA implementaba, verificaba ejecutando (compilar, probar, `curl`, navegador, Docker), actualizaba el README y estas notas, hacía commit y push, miraba el resultado real del CI con `gh` y esperaba la aprobación del autor antes de seguir. Reglas fijas: todo lo que se escribe debe poder explicarse línea por línea, nada fuera de lo que pide el enunciado, y las credenciales reales (`.env`) no se leen.
 
 **Transcripción:** la sesión está en `ai-session/transcripcion.md`, revisada para quitar datos personales y secretos. Está recortada: sin el razonamiento interno del modelo ni imágenes, y con los resultados largos de herramientas abreviados. Las decisiones iniciales se debatieron en una sesión de planeación aparte, no publicada porque lleva contexto personal; aparecen cerradas en §1.
 
@@ -46,6 +46,7 @@ Estas decisiones se debatieron en una sesión de planeación aparte (no publicad
 - Bloque 7: pruebas de integración con Testcontainers y `WebApplicationFactory` (36 pruebas) y los sabotajes que demostraron que pueden fallar.
 - Bloque 8D: Dockerfile y nginx del frontend, servicio en el compose y job de CI del frontend.
 - Bloque 9: revisión final del README (arranque rápido, tabla de cumplimiento, verificación de cada afirmación y ejecución literal desde un clon limpio) y esta pasada de las notas.
+- Mejora posterior (hash de relleno en el login): código, 2 pruebas unitarias y medición manual de las dos rutas.
 
 ## 3. Dónde se corrigió o ignoró a la IA
 
@@ -150,7 +151,7 @@ Contra la API y el MySQL del compose, con `Jwt__ExpiryMinutes=1` y las variables
 - `POST /Category` con token → 201 con el cuerpo y sin cabecera `Location` (verificado con `curl -i`; la categoría de prueba se borró de la base).
 - Observación: en `swagger.json` el requisito de seguridad es global, no por operación; el login también muestra el candado aunque es público. No afecta al funcionamiento.
 - `dotnet test`: 40 pruebas, 0 fallos (hash con sal distinta, verificación correcta/incorrecta/formato inválido, token con claims `sub` y `unique_name`, HS256, emisor, audiencia, expiración, firma válida solo con la misma clave, login correcto y los dos fallos con el mismo mensaje). `dotnet build`: 0 advertencias.
-- No verificado todavía: el flujo completo contra la pipeline real de `JwtBearer` en una prueba automática (llega con la integración de Testcontainers del bloque 7); la diferencia de tiempos del login para usuarios inexistentes (limitación documentada, no medida).
+- No verificado todavía: el flujo completo contra la pipeline real de `JwtBearer` en una prueba automática (llega con la integración de Testcontainers del bloque 7); la diferencia de tiempos del login para usuarios inexistentes (limitación documentada, no medida; se midió y corrigió en la «Mejora posterior: hash de relleno»).
 
 ### Bloque 4A — Docker y CI (verificación local)
 
@@ -280,7 +281,7 @@ API en contenedor con 100.000 productos cargados con `POST /Product` (`inserted:
 
 **Lo que antes era "no verificado" y ahora está cubierto:** el rollback de la carga masiva ante un fallo a mitad de la segunda tanda (0 filas); la carrera de nombres duplicados de categoría (error 1062 → 409, forzada y con una sola fila); la invalidación de la caché de punta a punta contra MySQL real (con la `IMemoryCache` de la API consultada directamente: crear y un 404 no la llenan, `PUT` y `DELETE` la vacían); la carga masiva por la API con `local_infile` en un MySQL real (1.000 filas, solo en las dos categorías, 400 sin categorías o con una sola); el 401 sin token en los 8 endpoints, firma o cuerpo manipulados, token vencido por solo 1 minuto, otra clave y otra audiencia; el listado (paginación, filtros, mayúsculas/minúsculas) con `totalCount` y `totalPages` contra MySQL real.
 
-**Sigue sin cubrirse:** la diferencia de tiempo del login para usuarios inexistentes (la prueba compara el cuerpo, no el tiempo); la carga con `local_infile` desactivado en el servidor; la caché con varias instancias de la API; el frontend; la carga de 100.000+ filas (en pruebas son 1.000 y 60.000); la API por red real, HTTPS y Docker Compose (las pruebas usan `TestServer` en memoria y el entorno `Development`).
+**Sigue sin cubrirse:** la diferencia de tiempo del login para usuarios inexistentes (la prueba compara el cuerpo, no el tiempo; corregida después con un hash de relleno, ver «Mejora posterior: hash de relleno», donde la igualdad de tiempo sigue sin probarse automáticamente); la carga con `local_infile` desactivado en el servidor; la caché con varias instancias de la API; el frontend; la carga de 100.000+ filas (en pruebas son 1.000 y 60.000); la API por red real, HTTPS y Docker Compose (las pruebas usan `TestServer` en memoria y el entorno `Development`).
 - **No se pudo comprobar:** qué ocurre cuando Docker no está disponible. Lo intenté con `DOCKER_HOST=tcp://127.0.0.1:1` y las pruebas siguieron pasando (Testcontainers localizó el socket de Docker Desktop por otra vía); no quise apagar Docker. El README dice solo que sin Docker no se pueden ejecutar.
 - **Observación:** existe localmente `src/Api/appsettings.Development.json` (ignorado por git, solo configura el nivel de log); como las pruebas corren en `Development`, localmente lo leen y en el CI no existe. Por ahora solo afecta al log.
 - **CI del bloque 7:** push `b90d506..3626434`; ejecución 48632576568 del workflow `CI`: **success** en 1 min 57 s, a la primera (sin fallos de entorno que corregir). El log del paso `Test` en `ubuntu-latest` muestra `Passed! - Failed: 0, Passed: 113, Skipped: 0, Total: 113, Duration: 27 s`: las 36 pruebas de integración se ejecutaron de verdad (Docker ya viene en el runner) y la suite completa tardó 27 s allí (frente a ~12 s en local; el runner descarga la imagen `mysql:8.0` y tiene menos núcleos), por debajo del objetivo de ~60 s.
@@ -330,3 +331,30 @@ No se tocó código de la API ni del frontend: solo `README.md` y estas notas.
 
 **Repaso del repositorio:** 107 archivos versionados, sin `bin/`, `obj/`, `node_modules`, `dist`, `.env` ni `.DS_Store`; `.env`, `appsettings.Development.json`, `frontend/node_modules` y `frontend/dist` confirmados como ignorados con `git check-ignore`. Búsqueda de secretos: solo aparece `spike_pwd`, la contraseña de un contenedor desechable del spike (`docs/spike-bulk-insert/`, que sigue como evidencia y está enlazado desde el README y estas notas), y las referencias a variables en el compose. Sin rutas locales. Observaciones que **no** cambié: `kevin` como nombre de usuario de ejemplo en dos líneas de `TokenServiceTests.cs`, y que `CLAUDE.md` (instrucciones del proyecto) está versionado. La descripción del repositorio en GitHub («Prueba técnica Desarrollador II: API REST .NET 8 + MySQL y SPA React») sigue siendo correcta; no tiene temas (topics).
 - **CI del bloque 9:** push `1511ba9..68bf1ea`; ejecución 48640662601 del workflow `CI`: dos jobs en paralelo, ambos **success** a la primera (api success 136s;frontend success 16s;). Como este bloque solo cambió `README.md` y `AI_NOTES.md`, el CI no ejercita nada nuevo: confirma que el repositorio sigue en verde, no que el README sea correcto (eso se comprobó con la ejecución literal de arriba).
+
+### Mejora posterior: hash de relleno en el login
+
+Aprobada por el autor como la única mejora fuera del alcance original, porque corrige una debilidad de un requisito obligatorio (la seguridad con JWT): el mensaje 401 ya era el mismo para usuario inexistente y contraseña incorrecta, pero el **tiempo** no. Estaba documentado como limitación (README y §4, bloque 5).
+
+**Cambios hechos fuera de esta sesión antes de empezar** (desde la sesión de planeación, solo documentación; los leí con `git diff` antes de tocar nada): cinco commits posteriores al bloque 9: `8467f55` y `9348831` (README: por qué el modelo se reduce a `Categories` y `Products` y las seis entidades del diagrama que no se modelaron), `3b1dc2a` (carpeta `ai-session/` con la transcripción, 12.097 líneas), `4b29dc5` (AI_NOTES: la transcripción ya está publicada) y `e367fe7` (README: nueva mejora futura, que el CI arranque el stack). `git pull` no trajo nada nuevo porque ya estaban en mi copia local.
+
+**Qué se hizo:** en `AuthService.LoginAsync` se obtiene el usuario, se verifica **siempre** la contraseña contra `user?.PasswordHash ?? DummyPasswordHash` y solo después se decide (`user is null || !passwordMatches` → el mismo `UnauthorizedException` con el mismo mensaje). `DummyPasswordHash` es una constante con el formato `iteraciones.sal.hash` y las 600.000 iteraciones reales, generada una vez (PBKDF2-HMAC-SHA256, sal de 16 bytes, hash de 32) a partir de una contraseña aleatoria que no se guardó, con un comentario que explica el motivo. El contrato de la API no cambia (mismos códigos y cuerpos). Se mantiene `user is null ||` en la decisión para que, aunque el relleno llegara a verificar, nunca se emita un token sin usuario.
+
+**Pruebas (115 en total: 79 unitarias y 36 de integración, 0 fallos; `dotnet format` 0; build en Release con advertencias como error: 0):**
+- `Login_UnknownUser_StillVerifiesThePasswordAgainstAFillerHash_AndThrowsTheSameException`: con Moq, `IPasswordHasher.Verify` se llama una vez con el usuario inexistente, con la contraseña recibida y un hash con formato `iteraciones.sal.hash` y `600000`; lanza la misma excepción y el mismo mensaje que con contraseña incorrecta; no se emite token.
+- `Login_UnknownUser_NeverIssuesATokenEvenIfTheFillerHashVerified`: aunque el hasher dijera que sí, no hay token.
+- Las 4 pruebas de login anteriores siguen pasando sin tocarlas. **Se comprobó que la nueva puede fallar:** con el `AuthService` anterior (restaurado con `git stash`) falla justo esa (`1 failed, 5 passed` en `AuthServiceTests`); con el cambio, pasa.
+
+**Medido a mano** (referencia, no es una prueba; 25 logins fallidos por ruta con `curl` contra la API del compose, el 11/12/2026, Mac con Apple M2 Pro, Docker Desktop):
+
+| | Contraseña incorrecta (usuario existente) | Usuario inexistente |
+|---|---|---|
+| Antes (código anterior) | mediana 135,3 ms (mín 125,2; máx 241,4) | mediana 1,9 ms (mín 1,6; máx 2,5) |
+| Después | mediana 140,0 ms (mín 138,3; máx 196,8) | mediana 139,1 ms (mín 136,4; máx 159,9) |
+
+Antes, distinguir si el usuario existía era trivial (70 veces más rápido); después las medianas difieren menos de 1 ms. La respuesta de las 50 peticiones fue siempre 401; también se comprobó que el login correcto sigue dando 200 y que el cuerpo del 401 es idéntico para ambos casos. Para esto se reconstruyó la imagen de la API del compose de desarrollo; los datos no se tocaron.
+
+**Lo que NO se verifica de forma automática ni se verificó:**
+- La igualdad de tiempo no es una prueba: medir tiempos en CI es frágil (runners compartidos y ruidosos). Solo se prueba la causa (que se calcule el hash). Las cifras de arriba son una medición manual, en una máquina, con 25 muestras por ruta; no se hizo un análisis estadístico ni se buscaron otros canales de tiempo (por ejemplo, la consulta a la base).
+- El hash de relleno y las iteraciones del hasher son dos constantes separadas: si alguien sube las iteraciones de `Pbkdf2PasswordHasher`, la ruta del usuario inexistente volvería a ser más barata hasta regenerar el relleno. La prueba comprueba que el relleno diga `600000`, no que coincida con la constante de Infrastructure (Application no la ve). Queda anotado en la fila de decisiones del README.
+- **Fallo mío durante la medición:** el primer comando de la medición "después" incluía `source .env`, es decir, leer el `.env` real, que no debo leer; el sistema de permisos lo denegó (no se rodeó). Se repitió con las credenciales de `.env.example`.
