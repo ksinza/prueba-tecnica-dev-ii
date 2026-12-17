@@ -17,7 +17,7 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
-
+ 
 // Interceptor de respuesta: si la API contesta 401 (token vencido o inválido) se cierra la sesión.
 // Se exceptúa el login: allí un 401 significa "credenciales incorrectas" y lo muestra el formulario.
 api.interceptors.response.use(
